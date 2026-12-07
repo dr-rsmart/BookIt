@@ -2,7 +2,7 @@
  * BookIt! Native Shell
  * --------------------
  * React Native / Expo shell that hosts the production BookIt! web app
- * (https://bookit-production-236d981c.up.railway.app) in an offline-resilient
+ * (https://book-it.tech) in an offline-resilient
  * WebView with:
  *  - NetInfo connectivity tracking with a dedicated offline screen
  *  - Automatic reload the moment the device reconnects
@@ -26,7 +26,7 @@ import {
 import { WebView } from 'react-native-webview';
 import NetInfo from '@react-native-community/netinfo';
 
-const DEFAULT_BOOKIT_URL = 'https://bookit-production-236d981c.up.railway.app';
+const DEFAULT_BOOKIT_URL = 'https://book-it.tech';
 const RAW_ENV_URL =
   typeof process !== 'undefined' &&
   process.env &&

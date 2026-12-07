@@ -7,11 +7,24 @@
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Clock, User, Phone, Bell } from 'lucide-react';
+import { Clock, User, Phone, Bell, Star, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { bookingsApi, type BookingRecord } from '../services/api';
+import {
+  bookingsApi,
+  reviewsApi,
+  type BookingRecord,
+  type ReviewRecord,
+} from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { Badge, Button, ConfirmDialog, Skeleton } from '../components/ui';
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  DialogModal,
+  Label,
+  Textarea,
+  Skeleton,
+} from '../components/ui';
 import {
   cn,
   todayStr,
@@ -19,6 +32,7 @@ import {
   formatTime12,
   formatZAR,
   STATUS_BADGE_CLASSES,
+  formatStatusLabel,
   relativeTimeNotice,
   formatBookingMetadataBadges,
 } from '../lib/utils';
@@ -27,10 +41,14 @@ import { useSSE } from '../hooks/useSSE';
 function CustomerBookingCard({
   booking,
   onCancel,
+  existingReview,
+  onOpenReview,
   highlighted,
 }: {
   booking: BookingRecord;
   onCancel: (b: BookingRecord) => Promise<void>;
+  existingReview?: ReviewRecord;
+  onOpenReview?: (b: BookingRecord) => void;
   highlighted?: boolean;
 }) {
   const rel = relativeTimeNotice(booking.date, booking.start_time);
@@ -62,7 +80,7 @@ function CustomerBookingCard({
             </Badge>
           )}
           <Badge variant="outline" className={STATUS_BADGE_CLASSES[booking.status]}>
-            {booking.status}
+            {formatStatusLabel(booking.status)}
           </Badge>
         </div>
       </div>
@@ -108,23 +126,47 @@ function CustomerBookingCard({
         </div>
       )}
 
-      {booking.status !== 'cancelled' && booking.status !== 'completed' && (
-        <div className="mt-4 flex justify-end">
-          <ConfirmDialog
-            title="Cancel this appointment?"
-            description="The slot will be released for someone else to book."
-            confirmLabel="Cancel appointment"
-            onConfirm={() => onCancel(booking)}
-            trigger={
+      {booking.status !== 'cancelled' &&
+        booking.status !== 'completed' &&
+        booking.status !== 'no_show' && (
+          <div className="mt-4 flex justify-end">
+            <ConfirmDialog
+              title="Cancel this appointment?"
+              description="The slot will be released for someone else to book."
+              confirmLabel="Cancel appointment"
+              onConfirm={() => onCancel(booking)}
+              trigger={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground hover:text-destructive"
+                >
+                  Cancel booking
+                </Button>
+              }
+            />
+          </div>
+        )}
+
+      {booking.status === 'completed' && (
+        <div className="mt-4 flex items-center justify-end gap-2">
+          {existingReview ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/5 px-3 py-1 text-xs font-medium text-primary">
+              <Star className="h-3.5 w-3.5 fill-primary text-primary" />
+              You rated {existingReview.rating}/5
+            </span>
+          ) : (
+            onOpenReview && (
               <Button
-                variant="ghost"
+                variant="outline"
                 size="sm"
-                className="text-muted-foreground hover:text-destructive"
+                className="rounded-full"
+                onClick={() => onOpenReview(booking)}
               >
-                Cancel booking
+                <Star className="mr-1.5 h-3.5 w-3.5 text-primary" /> Leave a review
               </Button>
-            }
-          />
+            )
+          )}
         </div>
       )}
     </div>
@@ -134,13 +176,24 @@ function CustomerBookingCard({
 export default function MyBookings() {
   const { user } = useAuth();
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
+  const [myReviews, setMyReviews] = useState<Record<string, ReviewRecord>>({});
+  const [reviewTarget, setReviewTarget] = useState<BookingRecord | null>(null);
+  const [rating, setRating] = useState(5);
+  const [comment, setComment] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadBookings = useCallback(async () => {
     if (!user) return;
     try {
-      const res = await bookingsApi.list({ customer_id: user.id, limit: 100 });
+      const [res, revRes] = await Promise.all([
+        bookingsApi.list({ customer_id: user.id, limit: 100 }),
+        reviewsApi.mine().catch(() => ({ items: [] })),
+      ]);
       setBookings(res.items);
+      const map: Record<string, ReviewRecord> = {};
+      for (const r of revRes.items) map[r.booking_id] = r;
+      setMyReviews(map);
     } finally {
       setLoading(false);
     }
@@ -236,13 +289,95 @@ export default function MyBookings() {
               <h2 className="font-display text-xl text-foreground">Past & cancelled</h2>
               <div className="mt-4 space-y-4">
                 {pastAndCancelled.map((b) => (
-                  <CustomerBookingCard key={b.id} booking={b} onCancel={handleCancel} />
+                  <CustomerBookingCard
+                    key={b.id}
+                    booking={b}
+                    onCancel={handleCancel}
+                    existingReview={myReviews[b.id]}
+                    onOpenReview={(target) => {
+                      setRating(5);
+                      setComment('');
+                      setReviewTarget(target);
+                    }}
+                  />
                 ))}
               </div>
             </section>
           )}
         </div>
       )}
+
+      <DialogModal
+        open={Boolean(reviewTarget)}
+        onOpenChange={(o) => !o && setReviewTarget(null)}
+        title={reviewTarget ? `Review ${reviewTarget.provider_name}` : 'Leave a review'}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setReviewTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={submittingReview || !reviewTarget}
+              onClick={async () => {
+                if (!reviewTarget) return;
+                setSubmittingReview(true);
+                try {
+                  await reviewsApi.create({
+                    provider_id: reviewTarget.provider_id,
+                    booking_id: reviewTarget.id,
+                    rating,
+                    comment: comment.trim(),
+                  });
+                  toast.success('Thank you for your review!');
+                  setReviewTarget(null);
+                  void loadBookings();
+                } catch (err: any) {
+                  toast.error(err.message || 'Could not submit review');
+                } finally {
+                  setSubmittingReview(false);
+                }
+              }}
+            >
+              {submittingReview && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Submit review
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-sm">
+          <div>
+            <Label>Your rating</Label>
+            <div className="mt-2 flex items-center gap-2">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setRating(n)}
+                  className={cn(
+                    'flex h-10 w-10 items-center justify-center rounded-xl border transition',
+                    n <= rating
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-border bg-card text-muted-foreground',
+                  )}
+                >
+                  <Star className={cn('h-5 w-5', n <= rating && 'fill-primary')} />
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <Label htmlFor="rev-comment">Share your experience (optional)</Label>
+            <Textarea
+              id="rev-comment"
+              rows={3}
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+              placeholder="How was your appointment?"
+              className="mt-1.5"
+            />
+          </div>
+        </div>
+      </DialogModal>
     </div>
   );
 }

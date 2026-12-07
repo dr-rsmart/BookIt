@@ -12,6 +12,7 @@ import { useMyProvider } from '../../hooks/useMyProvider';
 import DashboardSubNav from '../../components/dashboard/DashboardSubNav';
 import BusinessForm from '../../components/dashboard/BusinessForm';
 import ManualBookingModal from '../../components/dashboard/ManualBookingModal';
+import ShareBusinessCard from '../../components/dashboard/ShareBusinessCard';
 import { Button, Switch, Spinner } from '../../components/ui';
 
 export default function DashboardProfile() {
@@ -80,6 +81,8 @@ export default function DashboardProfile() {
             }}
           />
         </div>
+
+        <ShareBusinessCard provider={provider} />
 
         <BusinessForm
           initial={provider}

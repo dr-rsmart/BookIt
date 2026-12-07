@@ -5,23 +5,54 @@
  * and an interactive support/data-privacy inquiry helper.
  */
 
-import { useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowLeft, LifeBuoy, Mail, Clock, ShieldCheck, CheckCircle2 } from 'lucide-react';
+import { useState, useEffect, type FormEvent } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, LifeBuoy, Mail, Clock, ShieldCheck, CheckCircle2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, Input, Label, Select, Textarea } from '../components/ui';
+import { supportApi } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 export default function Support() {
-  const [topic, setTopic] = useState('booking');
-  const [email, setEmail] = useState('');
+  const [searchParams] = useSearchParams();
+  const { user } = useAuth();
+  const [topic, setTopic] = useState(() => searchParams.get('topic') || 'booking');
+  const [name, setName] = useState(() => user?.fullName || '');
+  const [email, setEmail] = useState(() => user?.email || '');
   const [message, setMessage] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  useEffect(() => {
+    const t = searchParams.get('topic');
+    if (t) setTopic(t);
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (user) {
+      setEmail((prev) => prev || user.email);
+      setName((prev) => prev || user.fullName || '');
+    }
+  }, [user]);
+
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !message.trim()) return;
-    setSubmitted(true);
-    toast.success('Support request logged. Our team will respond within 1 business day.');
+    setSubmitting(true);
+    try {
+      const res = await supportApi.createTicket({
+        type: (topic === 'business' ? 'business_application' : topic) as any,
+        name: name.trim(),
+        email: email.trim(),
+        message: message.trim(),
+      });
+      setSubmitted(true);
+      toast.success(res.message);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not submit request');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -125,11 +156,21 @@ export default function Support() {
                   className="mt-1.5"
                 >
                   <option value="booking">Appointment or Booking Help</option>
-                  <option value="business">Business Listing & Provider Dashboard</option>
+                  <option value="business">Register / Onboard My Business on BookIt!</option>
                   <option value="privacy">Account Deletion / POPIA Data Request</option>
-                  <option value="safety">Trust & Safety / Report a Business</option>
+                  <option value="safety">Trust & Safety / Report a Business or User</option>
                 </Select>
               </div>
+            </div>
+            <div>
+              <Label htmlFor="support-name">Your name or business name (optional)</Label>
+              <Input
+                id="support-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Sandton Family Clinic"
+                className="mt-1.5"
+              />
             </div>
             <div>
               <Label htmlFor="support-msg">How can we help?</Label>
@@ -139,12 +180,17 @@ export default function Support() {
                 required
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
-                placeholder="Describe your question or issue..."
+                placeholder={
+                  topic === 'business'
+                    ? 'Tell us your business name, category, city, and contact phone so we can onboard you…'
+                    : 'Describe your question or issue...'
+                }
                 className="mt-1.5"
               />
             </div>
             <div className="flex justify-end">
-              <Button type="submit" className="rounded-full">
+              <Button type="submit" className="rounded-full" disabled={submitting}>
+                {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Submit support request
               </Button>
             </div>

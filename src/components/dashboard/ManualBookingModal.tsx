@@ -31,6 +31,7 @@ import {
 import {
   cn,
   todayStr,
+  addDaysToDateStr,
   timeToMinutes,
   minutesToTime,
   formatTime12,
@@ -69,6 +70,7 @@ export default function ManualBookingModal({
   const [customerEmail, setCustomerEmail] = useState('');
   const [price, setPrice] = useState('');
   const [status, setStatus] = useState<'confirmed' | 'pending'>('confirmed');
+  const [repeatWeeks, setRepeatWeeks] = useState('1');
   const [notes, setNotes] = useState('');
 
   const template = useMemo(
@@ -208,8 +210,50 @@ export default function ManualBookingModal({
     const effectiveServiceName =
       selectedService?.name || customServiceName.trim() || template.terminology.bookingSingular;
 
+    const numWeeks = timeMode === 'custom' ? Math.max(1, Number(repeatWeeks) || 1) : 1;
+    const parsedPrice = price !== '' && !Number.isNaN(Number(price)) ? Number(price) : null;
+
     setSubmitting(true);
     try {
+      if (numWeeks > 1) {
+        const items = Array.from({ length: numWeeks }, (_, w) => ({
+          service_id: selectedService?.id || null,
+          service_name: effectiveServiceName,
+          professional_id: effectiveProId,
+          professional_name: effectiveProName,
+          customer_name: customerName.trim(),
+          customer_email: customerEmail.trim(),
+          customer_phone: customerPhone.trim(),
+          date: addDaysToDateStr(effectiveDate, w * 7).dateStr,
+          start_time: effectiveStart,
+          end_time: effectiveEnd,
+          price: parsedPrice,
+          notes: notes.trim(),
+          status,
+        }));
+        const bulkRes = await bookingsApi.bulkCreate({
+          provider_id: provider.id,
+          items,
+        });
+        if (bulkRes.skippedCount > 0) {
+          toast.warning(
+            `Scheduled ${bulkRes.createdCount} of ${numWeeks} weekly bookings (${bulkRes.skippedCount} skipped due to conflicts).`,
+          );
+        } else {
+          toast.success(
+            `Scheduled ${bulkRes.createdCount} weekly appointments for ${customerName.trim()}.`,
+          );
+        }
+        setOpen(false);
+        setCustomerName('');
+        setCustomerPhone('');
+        setCustomerEmail('');
+        setNotes('');
+        setRepeatWeeks('1');
+        if (bulkRes.created[0]) onCreated?.(bulkRes.created[0]);
+        return;
+      }
+
       const created = await bookingsApi.create({
         provider_id: provider.id,
         provider_name: provider.name,
@@ -224,7 +268,7 @@ export default function ManualBookingModal({
         date: effectiveDate,
         start_time: effectiveStart,
         end_time: effectiveEnd,
-        price: price !== '' && !Number.isNaN(Number(price)) ? Number(price) : null,
+        price: parsedPrice,
         notes: notes.trim(),
         status,
         metadata: {
@@ -401,6 +445,25 @@ export default function ManualBookingModal({
                   </>
                 )}
               </div>
+
+              {timeMode === 'custom' && (
+                <div>
+                  <Label htmlFor="mb-repeat">Repeat weekly (schedule in advance)</Label>
+                  <Select
+                    id="mb-repeat"
+                    value={repeatWeeks}
+                    onChange={(e) => setRepeatWeeks(e.target.value)}
+                    className="mt-1.5"
+                  >
+                    <option value="1">Once only (single appointment)</option>
+                    <option value="2">Every week for 2 weeks</option>
+                    <option value="3">Every week for 3 weeks</option>
+                    <option value="4">Every week for 4 weeks</option>
+                    <option value="6">Every week for 6 weeks</option>
+                    <option value="8">Every week for 8 weeks</option>
+                  </Select>
+                </div>
+              )}
 
               {timeMode === 'slot' && (
                 <div>

@@ -116,7 +116,78 @@ export const bookingCreateSchema = z.object({
   price: z.union([z.number(), z.string(), z.null()]).optional(),
   notes: z.string().optional().default(''),
   metadata: z.record(z.string(), z.unknown()).optional(),
-  status: z.enum(['pending', 'confirmed', 'completed', 'cancelled']).optional().default('confirmed'),
+  status: z
+    .enum(['pending', 'confirmed', 'completed', 'cancelled', 'no_show'])
+    .optional()
+    .default('confirmed'),
+});
+
+export const supportTicketSchema = z.object({
+  type: z
+    .enum(['booking', 'business', 'business_application', 'privacy', 'safety', 'report_user'])
+    .optional()
+    .default('booking'),
+  name: z.string().max(120).optional().default(''),
+  email: z.string().email('Valid email is required'),
+  message: z.string().min(3, 'Please describe your request').max(2000),
+  provider_id: z.string().optional(),
+  target_user_id: z.string().optional(),
+  booking_id: z.string().optional(),
+});
+
+export const reviewCreateSchema = z.object({
+  provider_id: z.string().min(1),
+  booking_id: z.string().min(1),
+  rating: z.coerce.number().int().min(1).max(5),
+  comment: z.string().max(1500).optional().default(''),
+});
+
+export const reviewReplySchema = z.object({
+  reply: z.string().max(1500),
+});
+
+export const reviewStatusSchema = z.object({
+  status: z.enum(['published', 'hidden']),
+});
+
+export const bulkBookingSchema = z.object({
+  provider_id: z.string().min(1),
+  series_id: z.string().optional(),
+  items: z
+    .array(
+      z.object({
+        service_id: z.string().nullable().optional(),
+        service_name: z.string().min(1),
+        professional_id: z.string().nullable().optional(),
+        professional_name: z.string().nullable().optional(),
+        customer_name: z.string().min(1),
+        customer_email: z.string().optional().default(''),
+        customer_phone: z.string().optional().default(''),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD'),
+        start_time: z.string().regex(/^\d{2}:\d{2}$/, 'Start time must be HH:mm'),
+        end_time: z.string().regex(/^\d{2}:\d{2}$/, 'End time must be HH:mm'),
+        price: z.union([z.number(), z.string(), z.null()]).optional(),
+        notes: z.string().optional().default(''),
+        status: z.enum(['pending', 'confirmed']).optional().default('confirmed'),
+      }),
+    )
+    .min(1)
+    .max(52),
+});
+
+export const notificationReadSchema = z.object({
+  ids: z.array(z.string()).optional(),
+  all: z.boolean().optional(),
+});
+
+export const pushTokenSchema = z.object({
+  token: z.string().min(10),
+  platform: z.enum(['ios', 'android', 'web', 'unknown']).optional().default('unknown'),
+});
+
+export const blockUserSchema = z.object({
+  isBlocked: z.boolean(),
+  reason: z.string().max(500).optional().default(''),
 });
 
 export function validate<T extends z.ZodTypeAny>(schema: T) {

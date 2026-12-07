@@ -117,6 +117,10 @@ export const config = {
   corsOrigin: CORS_ORIGIN,
   redisUrl: REDIS_URL,
   perfTestSecret: PERF_TEST_SECRET,
+  resendApiKey: process.env.RESEND_API_KEY?.trim() || null,
+  notifyEmailFrom: process.env.NOTIFY_EMAIL_FROM?.trim() || 'BookIt! <notifications@book-it.tech>',
+  expoPushAccessToken: process.env.EXPO_PUSH_ACCESS_TOKEN?.trim() || null,
+  supportInboxEmail: process.env.SUPPORT_INBOX_EMAIL?.trim() || 'support@bookit.co.za',
 } as const;
 
 export default config;

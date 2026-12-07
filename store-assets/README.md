@@ -107,7 +107,7 @@ npm run screenshots:store
     - Business Admin Account: `admin@bookit.com` / `Password123`
 - **Google Play Console Declarations (API 36 & Health Apps Policy):**
   - **Target SDK:** Android 16 (`targetSdkVersion: 36`) with 16 KB page size support (`app.json`).
-  - **Web Account Deletion URL (Data Safety):** `https://bookit-production-236d981c.up.railway.app/privacy#delete-account`
+  - **Web Account Deletion URL (Data Safety):** `https://book-it.tech/privacy#delete-account`
   - **Health Apps Declaration:** Declare under *"Healthcare services and management → Medical appointment scheduling"*.
   - **Photo & Video Permissions:** `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` are explicitly blocked in `app.json`; image uploads use the Android System Photo Picker.
 

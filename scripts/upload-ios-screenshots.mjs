@@ -203,8 +203,8 @@ async function main() {
         description: BOOKIT_DESCRIPTION,
         promotionalText: BOOKIT_PROMOTIONAL_TEXT,
         keywords: BOOKIT_KEYWORDS,
-        supportUrl: 'https://bookit-production-236d981c.up.railway.app/support',
-        marketingUrl: 'https://bookit-production-236d981c.up.railway.app',
+        supportUrl: 'https://book-it.tech/support',
+        marketingUrl: 'https://book-it.tech',
       },
     },
   });

@@ -31,4 +31,8 @@ google-service-account.json
 *.aab
 *.ipa
 play-console-*.png
+*.err
+*.status
+asc-review-message.txt
+private_keys/
 

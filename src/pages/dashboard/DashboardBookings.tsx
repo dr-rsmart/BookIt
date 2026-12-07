@@ -19,6 +19,7 @@ const TABS = [
   { key: 'upcoming', label: 'Upcoming' },
   { key: 'pending', label: 'Pending' },
   { key: 'completed', label: 'Completed' },
+  { key: 'no_show', label: 'No Show' },
   { key: 'cancelled', label: 'Cancelled' },
   { key: 'all', label: 'All' },
 ];

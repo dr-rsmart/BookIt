@@ -18,6 +18,7 @@ import {
 } from '../serializers.js';
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
 import { broadcastEvent } from '../sse.js';
+import { isBusinessStaff } from '../tenantPolicy.js';
 import { parsePagination, setPageHeaders } from '../pagination.js';
 import { validate, reportProviderSchema } from '../validation.js';
 import {
@@ -33,6 +34,12 @@ const router = Router();
 // Supports: ?status=published&category=Salon&search=Sandton&owner_email=...&limit=60
 router.get('/', optionalAuth, async (req, res) => {
   try {
+    if (isBusinessStaff(req.authUser)) {
+      return accessDenied(
+        res,
+        'Business accounts cannot browse or search other businesses. Use your dashboard.',
+      );
+    }
     const status = req.query.status as string | undefined;
     const category = req.query.category as string | undefined;
     const search = ((req.query.search || req.query.q || '') as string).trim();
@@ -165,6 +172,12 @@ router.get('/mine', requireAuth, async (req, res) => {
 router.get('/:id', optionalAuth, async (req, res) => {
   try {
     const id = String(req.params.id);
+    if (isBusinessStaff(req.authUser) && id !== req.authUser!.providerId) {
+      return accessDenied(
+        res,
+        'Business accounts cannot view other businesses on the platform.',
+      );
+    }
     const provider = await prisma.provider.findUnique({
       where: { id },
     });
@@ -179,9 +192,19 @@ router.get('/:id', optionalAuth, async (req, res) => {
 });
 
 // ── POST /api/providers ──
+// Platform policy: self-service business creation is disabled for regular users.
+// Only Platform Master accounts may create business listings directly; businesses
+// wishing to join submit an application via /support.
 router.post('/', requireAuth, async (req, res) => {
   try {
     const authUser = req.authUser!;
+    const isMasterActor = authUser.role === 'master' || authUser.originalRole === 'master';
+    if (!isMasterActor) {
+      return accessDenied(
+        res,
+        'Self-service business registration is disabled. Please submit a business onboarding request via the Support page so our team can verify and approve your listing.',
+      );
+    }
     const body = req.body || {};
     const name = String(body.name || '').trim();
     if (!name) {
@@ -332,6 +355,33 @@ async function handleUpdateProvider(req: Request, res: Response) {
       if (!Number.isNaN(parsedCutoff) && parsedCutoff >= 0) {
         data.slotCutoffMinutes = Math.round(parsedCutoff);
       }
+    }
+    if (
+      body.require_booking_approval !== undefined ||
+      body.requireBookingApproval !== undefined
+    ) {
+      data.requireBookingApproval = Boolean(
+        body.require_booking_approval ?? body.requireBookingApproval,
+      );
+    }
+    if (body.auto_complete_bookings !== undefined || body.autoCompleteBookings !== undefined) {
+      data.autoCompleteBookings = Boolean(
+        body.auto_complete_bookings ?? body.autoCompleteBookings,
+      );
+    }
+    if (body.reminder_minutes_before !== undefined || body.reminderMinutesBefore !== undefined) {
+      const parsedReminder = Number(body.reminder_minutes_before ?? body.reminderMinutesBefore);
+      if (!Number.isNaN(parsedReminder) && parsedReminder >= 5) {
+        data.reminderMinutesBefore = Math.min(10080, Math.round(parsedReminder));
+      }
+    }
+    if (body.booking_policy !== undefined || body.bookingPolicy !== undefined) {
+      data.bookingPolicy = String(body.booking_policy ?? body.bookingPolicy ?? '');
+    }
+    if (body.cancellation_policy !== undefined || body.cancellationPolicy !== undefined) {
+      data.cancellationPolicy = String(
+        body.cancellation_policy ?? body.cancellationPolicy ?? '',
+      );
     }
     if (body.working_hours !== undefined) {
       data.workingHours = body.working_hours as Prisma.InputJsonValue;

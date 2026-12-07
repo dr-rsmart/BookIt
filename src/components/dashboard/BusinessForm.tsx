@@ -13,6 +13,7 @@ import {
   Select,
   Textarea,
   Label,
+  Switch,
   WorkingHoursEditor,
   ImageUpload,
 } from '../ui';
@@ -76,6 +77,19 @@ export default function BusinessForm({
   const [workingHours, setWorkingHours] = useState<WorkingHoursDay[]>(
     initial?.working_hours?.length ? initial.working_hours : defaultWorkingHours(),
   );
+  const [requireBookingApproval, setRequireBookingApproval] = useState<boolean>(
+    Boolean(initial?.require_booking_approval),
+  );
+  const [autoCompleteBookings, setAutoCompleteBookings] = useState<boolean>(
+    initial?.auto_complete_bookings !== false,
+  );
+  const [reminderMinutesBefore, setReminderMinutesBefore] = useState<string>(
+    String(initial?.reminder_minutes_before ?? 1440),
+  );
+  const [bookingPolicy, setBookingPolicy] = useState<string>(initial?.booking_policy ?? '');
+  const [cancellationPolicy, setCancellationPolicy] = useState<string>(
+    initial?.cancellation_policy ?? '',
+  );
   const [saving, setSaving] = useState(false);
 
   const setField = (key: keyof typeof DEFAULT_VALUES, value: string) =>
@@ -91,6 +105,11 @@ export default function BusinessForm({
       const payload: Partial<ProviderRecord> = {
         ...fields,
         working_hours: workingHours,
+        require_booking_approval: requireBookingApproval,
+        auto_complete_bookings: autoCompleteBookings,
+        reminder_minutes_before: Number(reminderMinutesBefore) || 1440,
+        booking_policy: bookingPolicy,
+        cancellation_policy: cancellationPolicy,
       };
       if (!allowCategorySelect && initial?.id) {
         delete payload.category;
@@ -315,6 +334,83 @@ export default function BusinessForm({
               className="mt-2"
             />
           </div>
+        </div>
+      </section>
+
+      <section className="space-y-4 rounded-3xl border border-border bg-card p-5 sm:p-6">
+        <h2 className="font-display text-lg text-foreground">
+          Booking confirmation, reminders & policies
+        </h2>
+        <div className="flex items-center justify-between gap-4 rounded-2xl border border-border p-4">
+          <div>
+            <p className="text-sm font-medium text-foreground">
+              Require manual booking confirmation
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              When enabled, new customer bookings arrive as Pending until you approve them.
+              Customers receive a notification on approval or cancellation.
+            </p>
+          </div>
+          <Switch
+            checked={requireBookingApproval}
+            onCheckedChange={setRequireBookingApproval}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 rounded-2xl border border-border p-4">
+          <div>
+            <p className="text-sm font-medium text-foreground">
+              Auto-complete past confirmed bookings
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Turn off if you prefer to manually mark each appointment as Completed or No Show.
+            </p>
+          </div>
+          <Switch
+            checked={autoCompleteBookings}
+            onCheckedChange={setAutoCompleteBookings}
+          />
+        </div>
+
+        <div>
+          <Label htmlFor="reminder-freq">Customer reminder lead time</Label>
+          <Select
+            id="reminder-freq"
+            value={reminderMinutesBefore}
+            onChange={(e) => setReminderMinutesBefore(e.target.value)}
+            className="mt-2"
+          >
+            <option value="60">1 hour before appointment</option>
+            <option value="120">2 hours before appointment</option>
+            <option value="360">6 hours before appointment</option>
+            <option value="720">12 hours before appointment</option>
+            <option value="1440">24 hours (1 day) before appointment</option>
+            <option value="2880">48 hours (2 days) before appointment</option>
+          </Select>
+        </div>
+
+        <div>
+          <Label htmlFor="booking-policy">Booking policy</Label>
+          <Textarea
+            id="booking-policy"
+            rows={3}
+            value={bookingPolicy}
+            onChange={(e) => setBookingPolicy(e.target.value)}
+            placeholder="e.g. Please arrive 10 minutes before your appointment…"
+            className="mt-2"
+          />
+        </div>
+
+        <div>
+          <Label htmlFor="cancellation-policy">Cancellation & no-show policy</Label>
+          <Textarea
+            id="cancellation-policy"
+            rows={3}
+            value={cancellationPolicy}
+            onChange={(e) => setCancellationPolicy(e.target.value)}
+            placeholder="e.g. Please cancel at least 24 hours in advance so we can offer your slot to another client…"
+            className="mt-2"
+          />
         </div>
       </section>
 

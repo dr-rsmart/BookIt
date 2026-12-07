@@ -6,7 +6,7 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
-import { Link, useParams, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   CalendarPlus,
@@ -19,15 +19,19 @@ import {
   Banknote,
   Flag,
   Loader2,
+  Star,
+  FileText,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   providersApi,
   servicesApi,
   professionalsApi,
+  reviewsApi,
   type ProviderRecord,
   type ServiceRecord,
   type ProfessionalRecord,
+  type ReviewRecord,
 } from '../services/api';
 import { Badge, Button, DialogModal, Input, Label, Select, Textarea, Skeleton } from '../components/ui';
 import {
@@ -36,15 +40,24 @@ import {
   formatDuration,
   formatZAR,
   formatTime12,
+  formatDateHuman,
 } from '../lib/utils';
 import { useSSE } from '../hooks/useSSE';
+import { useAuth } from '../context/AuthContext';
 
 export default function ProviderDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { user, isMaster, isBusinessUser } = useAuth();
   const [provider, setProvider] = useState<ProviderRecord | null>(null);
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [professionals, setProfessionals] = useState<ProfessionalRecord[]>([]);
+  const [reviews, setReviews] = useState<ReviewRecord[]>([]);
+  const [reviewStats, setReviewStats] = useState<{ count: number; average: number }>({
+    count: 0,
+    average: 0,
+  });
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
 
   const [reportOpen, setReportOpen] = useState(false);
@@ -57,14 +70,17 @@ export default function ProviderDetail() {
   const loadData = useCallback(async () => {
     if (!id) return;
     try {
-      const [p, s, pro] = await Promise.all([
+      const [p, s, pro, rev] = await Promise.all([
         providersApi.get(id),
         servicesApi.list({ provider_id: id, active: true, limit: 50 }),
         professionalsApi.list({ provider_id: id, active: true, limit: 50 }),
+        reviewsApi.list(id).catch(() => ({ items: [], count: 0, average: 0 })),
       ]);
       setProvider(p);
       setServices(s.items);
       setProfessionals(pro.items);
+      setReviews(rev.items);
+      setReviewStats({ count: rev.count, average: rev.average });
     } catch {
       setProvider(null);
     } finally {
@@ -85,11 +101,17 @@ export default function ProviderDetail() {
       'professional:created',
       'professional:updated',
       'professional:deleted',
+      'review:created',
+      'review:updated',
     ],
     () => {
       void loadData();
     },
   );
+
+  if (isBusinessUser && id && user?.providerId && id !== user.providerId) {
+    return <Navigate to="/dashboard" replace />;
+  }
 
   if (loading) {
     return (
@@ -127,10 +149,10 @@ export default function ProviderDetail() {
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-5 sm:py-8">
       <Link
-        to="/"
+        to={isBusinessUser ? '/dashboard' : '/'}
         className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
       >
-        <ArrowLeft className="h-4 w-4" /> All businesses
+        <ArrowLeft className="h-4 w-4" /> {isBusinessUser ? 'Back to dashboard' : 'All businesses'}
       </Link>
 
       <div className="relative mt-4 h-48 w-full overflow-hidden rounded-3xl bg-muted sm:h-64 lg:h-72">
@@ -172,13 +194,15 @@ export default function ProviderDetail() {
             </p>
           )}
         </div>
-        <Button
-          size="lg"
-          className="w-full rounded-full sm:w-auto"
-          onClick={() => navigate(`/providers/${provider.id}/book`)}
-        >
-          <CalendarPlus className="mr-2 h-4 w-4" /> {template.terminology.bookCtaLabel}
-        </Button>
+        {!isBusinessUser && (
+          <Button
+            size="lg"
+            className="w-full rounded-full sm:w-auto"
+            onClick={() => navigate(`/providers/${provider.id}/book`)}
+          >
+            <CalendarPlus className="mr-2 h-4 w-4" /> {template.terminology.bookCtaLabel}
+          </Button>
+        )}
       </div>
 
       {isHealthcareProvider && (
@@ -245,15 +269,17 @@ export default function ProviderDetail() {
                         </span>
                       )}
                     </span>
-                    <Button
-                      variant="outline"
-                      className="rounded-full"
-                      onClick={() =>
-                        navigate(`/providers/${provider.id}/book?service=${svc.id}`)
-                      }
-                    >
-                      Book
-                    </Button>
+                    {!isBusinessUser && (
+                      <Button
+                        variant="outline"
+                        className="rounded-full"
+                        onClick={() =>
+                          navigate(`/providers/${provider.id}/book?service=${svc.id}`)
+                        }
+                      >
+                        Book
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -296,9 +322,120 @@ export default function ProviderDetail() {
               </div>
             </section>
           )}
+
+          <section>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-xl text-foreground">Customer reviews</h2>
+              {reviewStats.count > 0 && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/5 px-3 py-1 text-xs font-semibold text-primary">
+                  <Star className="h-3.5 w-3.5 fill-primary text-primary" />
+                  {reviewStats.average.toFixed(1)} · {reviewStats.count}{' '}
+                  {reviewStats.count === 1 ? 'review' : 'reviews'}
+                </span>
+              )}
+            </div>
+            <div className="mt-4 space-y-3">
+              {reviews.length === 0 ? (
+                <p className="rounded-2xl border border-dashed border-border px-4 py-6 text-sm text-muted-foreground">
+                  No customer reviews yet. Clients can leave a verified review after completing an
+                  appointment.
+                </p>
+              ) : (
+                reviews.map((rev) => {
+                  const canManage =
+                    isMaster ||
+                    user?.providerId === provider.id ||
+                    user?.email?.toLowerCase() === provider.owner_email?.toLowerCase();
+                  return (
+                    <div
+                      key={rev.id}
+                      className="rounded-2xl border border-border bg-card p-4 sm:p-5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-medium text-foreground">{rev.customer_name}</p>
+                        <div className="flex items-center gap-1">
+                          {Array.from({ length: 5 }, (_, idx) => (
+                            <Star
+                              key={idx}
+                              className={
+                                idx < rev.rating
+                                  ? 'h-3.5 w-3.5 fill-primary text-primary'
+                                  : 'h-3.5 w-3.5 text-muted-foreground/40'
+                              }
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      {rev.comment && (
+                        <p className="mt-2 text-sm text-muted-foreground">{rev.comment}</p>
+                      )}
+                      <p className="mt-2 text-[11px] text-muted-foreground">
+                        {formatDateHuman(rev.created_date.slice(0, 10))}
+                      </p>
+                      {rev.reply && (
+                        <div className="mt-3 rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs">
+                          <p className="font-semibold text-foreground">
+                            Response from {provider.name}
+                          </p>
+                          <p className="mt-1 text-muted-foreground">{rev.reply}</p>
+                        </div>
+                      )}
+                      {canManage && !rev.reply && (
+                        <div className="mt-3 flex gap-2">
+                          <Input
+                            placeholder="Write a public reply…"
+                            value={replyDrafts[rev.id] || ''}
+                            onChange={(e) =>
+                              setReplyDrafts((prev) => ({ ...prev, [rev.id]: e.target.value }))
+                            }
+                            className="h-8 text-xs"
+                          />
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="rounded-full"
+                            onClick={async () => {
+                              const text = (replyDrafts[rev.id] || '').trim();
+                              if (!text) return;
+                              await reviewsApi.reply(rev.id, text);
+                              toast.success('Reply posted.');
+                              void loadData();
+                            }}
+                          >
+                            Reply
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
         </div>
 
         <aside className="space-y-6 lg:sticky lg:top-24 lg:self-start">
+          {(provider.booking_policy || provider.cancellation_policy) && (
+            <div className="rounded-3xl border border-border bg-card p-5 sm:p-6">
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-primary" />
+                <h2 className="font-display text-lg text-foreground">
+                  Booking & cancellation policy
+                </h2>
+              </div>
+              {provider.booking_policy && (
+                <p className="mt-3 whitespace-pre-line text-xs leading-relaxed text-muted-foreground">
+                  {provider.booking_policy}
+                </p>
+              )}
+              {provider.cancellation_policy && (
+                <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-muted-foreground">
+                  <strong className="text-foreground">Cancellations: </strong>
+                  {provider.cancellation_policy}
+                </p>
+              )}
+            </div>
+          )}
           <div className="rounded-3xl border border-border bg-card p-5 sm:p-6">
             <h2 className="font-display text-lg text-foreground">Visit us</h2>
             <ul className="mt-4 space-y-3 text-sm text-muted-foreground">
@@ -479,23 +616,25 @@ export default function ProviderDetail() {
       </DialogModal>
 
       {/* Mobile Floating Quick-Book Bar (sits above mobile bottom nav) */}
-      <div className="fixed bottom-16 left-0 right-0 z-30 border-t border-border/80 bg-background/95 px-4 py-2.5 backdrop-blur-xl md:hidden">
-        <div className="mx-auto flex max-w-md items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="truncate text-xs font-medium text-foreground">{provider.name}</p>
-            <p className="text-[11px] text-muted-foreground">
-              {services.length} {services.length === 1 ? 'service' : 'services'} available
-            </p>
+      {!isBusinessUser && (
+        <div className="fixed bottom-16 left-0 right-0 z-30 border-t border-border/80 bg-background/95 px-4 py-2.5 backdrop-blur-xl md:hidden">
+          <div className="mx-auto flex max-w-md items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-foreground">{provider.name}</p>
+              <p className="text-[11px] text-muted-foreground">
+                {services.length} {services.length === 1 ? 'service' : 'services'} available
+              </p>
+            </div>
+            <Button
+              size="sm"
+              className="shrink-0 rounded-full px-4"
+              onClick={() => navigate(`/providers/${provider.id}/book`)}
+            >
+              <CalendarPlus className="mr-1.5 h-3.5 w-3.5" /> Book now
+            </Button>
           </div>
-          <Button
-            size="sm"
-            className="shrink-0 rounded-full px-4"
-            onClick={() => navigate(`/providers/${provider.id}/book`)}
-          >
-            <CalendarPlus className="mr-1.5 h-3.5 w-3.5" /> Book now
-          </Button>
         </div>
-      </div>
+      )}
     </div>
   );
 }

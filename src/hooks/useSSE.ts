@@ -39,6 +39,10 @@ const TRACKED_EVENTS = [
   'booking:created',
   'booking:updated',
   'booking:reminder',
+  'notification:created',
+  'review:created',
+  'review:updated',
+  'ticket:created',
 ];
 
 function ensureConnection(enabled: boolean) {

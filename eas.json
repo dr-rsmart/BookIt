@@ -18,10 +18,10 @@
       },
       "ios": {
         "simulator": false,
-        "image": "latest"
+        "image": "macos-sequoia-15.6-xcode-26.2"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://bookit-production-236d981c.up.railway.app"
+        "EXPO_PUBLIC_API_URL": "https://book-it.tech"
       }
     },
     "production": {
@@ -31,10 +31,10 @@
       },
       "ios": {
         "autoIncrement": true,
-        "image": "latest"
+        "image": "macos-sequoia-15.6-xcode-26.2"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://bookit-production-236d981c.up.railway.app"
+        "EXPO_PUBLIC_API_URL": "https://book-it.tech"
       }
     }
   },

@@ -12,9 +12,9 @@
 | Deliverable | Link / Location |
 | --- | --- |
 | **GitHub Repository** | `https://github.com/dr-rsmart/BookIt` |
-| **Production Railway URL** | `https://bookit-production-236d981c.up.railway.app` |
-| **Live Health Endpoint** | `https://bookit-production-236d981c.up.railway.app/health` |
-| **Live OpenAPI 3.1 Contract** | `https://bookit-production-236d981c.up.railway.app/api/openapi.json` |
+| **Production Public URL** | `https://book-it.tech` |
+| **Live Health Endpoint** | `https://book-it.tech/health` |
+| **Live OpenAPI 3.1 Contract** | `https://book-it.tech/api/openapi.json` |
 | **Platform Q&A Guide (Markdown)** | `docs/BOOKIT_PLATFORM_QA_GUIDE.md` |
 | **Platform Q&A Guide (PDF)** | `docs/BOOKIT_PLATFORM_QA_GUIDE.pdf` |
 | **Android Screenshot Suite (45 PNGs)** | `store-assets/android/` (`phone-1080x2400`, `tablet-7in`, `tablet-10in`) |
@@ -83,7 +83,7 @@ All pre-deployment verification checks, strict TypeScript typechecks, unit tests
 
 The application was deployed to Railway inside the **`dr-rsmart's Projects`** workspace under project **`BookIt`** (`320baba3-1c45-4b1e-98a1-d8c72f8ca89a`), with a managed Railway **PostgreSQL** service (`72267ddd-2e08-4439-8da1-c01eb9e1afe3`) and the **BookIt** web/API service (`558fb72f-b6da-4dfa-9ee8-b9c6db05b0a8`) mirroring **TimeTrack**'s production configuration.
 
-### Live Probe Results (`https://bookit-production-236d981c.up.railway.app`)
+### Live Probe Results (`https://book-it.tech`)
 
 - **`GET /ping`:**
   ```json

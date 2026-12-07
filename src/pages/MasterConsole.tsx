@@ -23,11 +23,14 @@ import {
   masterApi,
   type MasterStats,
   type MasterProviderItem,
+  type MasterUserItem,
+  type SupportTicketRecord,
 } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   DialogModal,
   Input,
   Select,
@@ -43,6 +46,9 @@ export default function MasterConsole() {
 
   const [stats, setStats] = useState<MasterStats | null>(null);
   const [providers, setProviders] = useState<MasterProviderItem[]>([]);
+  const [users, setUsers] = useState<MasterUserItem[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
 
@@ -70,9 +76,16 @@ export default function MasterConsole() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, p] = await Promise.all([masterApi.stats(), masterApi.listProviders()]);
+      const [s, p, u, t] = await Promise.all([
+        masterApi.stats(),
+        masterApi.listProviders(),
+        masterApi.listUsers().catch(() => ({ items: [] })),
+        masterApi.listTickets().catch(() => ({ items: [] })),
+      ]);
       setStats(s);
       setProviders(p.items);
+      setUsers(u.items);
+      setTickets(t.items);
     } catch (err: any) {
       toast.error(err.message || 'Failed to load Master Console');
     } finally {
@@ -341,6 +354,145 @@ export default function MasterConsole() {
               </div>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Support, Business Onboarding Enquiries & Bad-User Reports */}
+      <section className="space-y-4">
+        <h2 className="font-display text-xl text-foreground sm:text-2xl">
+          Onboarding Enquiries, Support & User Reports
+        </h2>
+        {tickets.length === 0 ? (
+          <p className="rounded-2xl border border-dashed border-border p-6 text-sm text-muted-foreground">
+            No support tickets or onboarding enquiries yet.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {tickets.map((t) => (
+              <div
+                key={t.id}
+                className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-border bg-card p-4"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline">{t.type}</Badge>
+                    <Badge
+                      variant="outline"
+                      className={
+                        t.status === 'open'
+                          ? 'border-amber-200 bg-amber-50 text-amber-700'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      }
+                    >
+                      {t.status}
+                    </Badge>
+                    <span className="text-sm font-medium text-foreground">
+                      {t.name || t.email} ({t.email})
+                    </span>
+                  </div>
+                  <p className="text-sm text-muted-foreground">{t.message}</p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="rounded-full"
+                  onClick={async () => {
+                    const next = t.status === 'open' ? 'resolved' : 'open';
+                    const res = await masterApi.resolveTicket(t.id, next);
+                    toast.success(res.message);
+                    void loadAll();
+                  }}
+                >
+                  {t.status === 'open' ? 'Mark resolved' : 'Reopen'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* User Directory & Bad-User Moderation (Block / Delete) */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-display text-xl text-foreground sm:text-2xl">
+            Platform Users (Block / Delete Abusive Accounts)
+          </h2>
+          <Input
+            value={userSearch}
+            onChange={(e) => setUserSearch(e.target.value)}
+            placeholder="Search user name or email…"
+            className="h-10 w-full rounded-full bg-card sm:max-w-xs"
+          />
+        </div>
+        <div className="space-y-3">
+          {users
+            .filter(
+              (u) =>
+                u.email.toLowerCase().includes(userSearch.toLowerCase()) ||
+                u.fullName.toLowerCase().includes(userSearch.toLowerCase()),
+            )
+            .slice(0, 30)
+            .map((u) => (
+              <div
+                key={u.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card p-4"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">{u.fullName}</span>
+                    <span className="text-xs text-muted-foreground">({u.email})</span>
+                    <Badge variant="outline">{u.role}</Badge>
+                    {u.isBlocked && (
+                      <Badge variant="destructive" className="text-[10px]">
+                        Blocked
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {u.bookingCount} bookings
+                    {u.providerName ? ` · ${u.providerName}` : ''}
+                  </p>
+                </div>
+                {u.role !== 'master' && (
+                  <div className="flex items-center gap-3">
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      Blocked
+                      <Switch
+                        checked={u.isBlocked}
+                        onCheckedChange={async (nextBlocked) => {
+                          const res = await masterApi.blockUser(
+                            u.id,
+                            nextBlocked,
+                            'Abuse / policy violation',
+                          );
+                          toast.success(res.message);
+                          void loadAll();
+                        }}
+                      />
+                    </label>
+                    <ConfirmDialog
+                      title={`Delete ${u.email}?`}
+                      description="This permanently deletes the user account and releases any upcoming bookings."
+                      confirmLabel="Delete account"
+                      onConfirm={async () => {
+                        const res = await masterApi.deleteUser(u.id);
+                        toast.success(res.message);
+                        void loadAll();
+                      }}
+                      trigger={
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="rounded-full text-destructive"
+                        >
+                          Delete
+                        </Button>
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
         </div>
       </section>
 

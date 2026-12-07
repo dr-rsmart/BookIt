@@ -18,6 +18,31 @@ export function canAccessTenantRow(
 }
 
 /**
+ * Returns true when the signed-in user is a business tenant account
+ * (`admin`, `manager`, or `employee` linked to a `providerId`) that is NOT
+ * a Platform Master or Master Impersonation / Simulator session.
+ * Business accounts are isolated to their own workspace and cannot browse
+ * or view other businesses and their services.
+ */
+export function isBusinessStaff(
+  actor:
+    | {
+        role?: string | null;
+        originalRole?: string | null;
+        providerId?: string | null;
+      }
+    | undefined
+    | null,
+): boolean {
+  if (!actor) return false;
+  if (actor.role === 'master' || actor.originalRole === 'master') return false;
+  return (
+    Boolean(actor.providerId) &&
+    (actor.role === 'admin' || actor.role === 'manager' || actor.role === 'employee')
+  );
+}
+
+/**
  * Verifies whether the authenticated user is authorized to manage a specific Provider
  * (and its Services, Professionals, Slots, and Bookings).
  */

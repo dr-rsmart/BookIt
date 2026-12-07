@@ -583,4 +583,211 @@ describe('BookIt! API Integration', () => {
     // Clean up test manual booking
     await prisma.booking.deleteMany({ where: { id: manualBooking.id } });
   });
+
+  it('enforces business registration lockdown, manual booking approval, no_show status, recurring bulk bookings, reporting & CSV export, support tickets, reviews, and notifications', async () => {
+    const custLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'sipho@bookit.com', password: 'Password123' }),
+    });
+    expect(custLogin.status).toBe(200);
+    const { token: custToken, user: custUser } = (await custLogin.json()) as any;
+
+    const createProvDenied = await fetch(`${baseUrl}/api/providers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({ name: 'Unauthorized Self-Reg Business' }),
+    });
+    expect(createProvDenied.status).toBe(403);
+
+    const ticketRes = await fetch(`${baseUrl}/api/support/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'business',
+        name: 'Raees Auto Dealership',
+        email: 'raees.dealer@example.co.za',
+        message: 'We would like to onboard our dealership with 4 service bays.',
+      }),
+    });
+    expect(ticketRes.status).toBe(201);
+    const ticketBody = (await ticketRes.json()) as any;
+    expect(ticketBody.ticketId).toBeTruthy();
+
+    const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@bookit.com', password: 'Password123' }),
+    });
+    const { token: adminToken } = (await adminLogin.json()) as any;
+    const mineRes = await fetch(`${baseUrl}/api/providers/mine`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const { provider } = (await mineRes.json()) as any;
+
+    const patchProvRes = await fetch(`${baseUrl}/api/providers/${provider.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        require_booking_approval: true,
+        reminder_minutes_before: 60,
+        booking_policy: 'Arrive 10 minutes early.',
+        cancellation_policy: '24 hours notice required.',
+      }),
+    });
+    expect(patchProvRes.status).toBe(200);
+    const patchedProv = (await patchProvRes.json()) as any;
+    expect(patchedProv.require_booking_approval).toBe(true);
+    expect(patchedProv.reminder_minutes_before).toBe(60);
+
+    const custBookRes = await fetch(`${baseUrl}/api/bookings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({
+        provider_id: provider.id,
+        provider_name: provider.name,
+        service_name: 'General Consultation',
+        date: '2026-12-23',
+        start_time: '14:00',
+        end_time: '14:30',
+        price: 650,
+      }),
+    });
+    expect(custBookRes.status).toBe(201);
+    const pendingBooking = (await custBookRes.json()) as any;
+    expect(pendingBooking.status).toBe('pending');
+    const approveRes = await fetch(`${baseUrl}/api/bookings/${pendingBooking.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ status: 'confirmed' }),
+    });
+    expect(approveRes.status).toBe(200);
+    expect(((await approveRes.json()) as any).status).toBe('confirmed');
+
+    const noShowRes = await fetch(`${baseUrl}/api/bookings/${pendingBooking.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ status: 'no_show' }),
+    });
+    expect(noShowRes.status).toBe(200);
+    expect(((await noShowRes.json()) as any).status).toBe('no_show');
+
+    await fetch(`${baseUrl}/api/bookings/${pendingBooking.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ status: 'completed' }),
+    });
+
+    const revRes = await fetch(`${baseUrl}/api/reviews`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
+      body: JSON.stringify({
+        provider_id: provider.id,
+        booking_id: pendingBooking.id,
+        rating: 5,
+        comment: 'Excellent service!',
+      }),
+    });
+    expect(revRes.status).toBe(201);
+    const review = (await revRes.json()) as any;
+    expect(review.rating).toBe(5);
+
+    const replyRes = await fetch(`${baseUrl}/api/reviews/${review.id}/reply`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ reply: 'Thank you Sipho!' }),
+    });
+    expect(replyRes.status).toBe(200);
+
+    const bulkRes = await fetch(`${baseUrl}/api/bookings/bulk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        provider_id: provider.id,
+        items: [
+          {
+            service_name: 'Weekly Follow-up',
+            customer_name: 'Hassen',
+            customer_email: 'hassen@example.co.za',
+            date: '2027-01-04',
+            start_time: '10:00',
+            end_time: '10:30',
+            price: 650,
+          },
+          {
+            service_name: 'Weekly Follow-up',
+            customer_name: 'Hassen',
+            customer_email: 'hassen@example.co.za',
+            date: '2027-01-11',
+            start_time: '10:00',
+            end_time: '10:30',
+            price: 650,
+          },
+        ],
+      }),
+    });
+    expect(bulkRes.status).toBe(201);
+    const bulkBody = (await bulkRes.json()) as any;
+    expect(bulkBody.createdCount).toBe(2);
+
+    const reportRes = await fetch(
+      `${baseUrl}/api/bookings/report?provider_id=${provider.id}&from=2026-01-01&to=2027-02-01`,
+      { headers: { Authorization: `Bearer ${adminToken}` } },
+    );
+    expect(reportRes.status).toBe(200);
+    const reportBody = (await reportRes.json()) as any;
+    expect(reportBody.totals.total).toBeGreaterThan(0);
+
+    const csvRes = await fetch(
+      `${baseUrl}/api/bookings/report/export?provider_id=${provider.id}&from=2026-01-01&to=2027-02-01&section=clients`,
+      { headers: { Authorization: `Bearer ${adminToken}` } },
+    );
+    expect(csvRes.status).toBe(200);
+    expect(await csvRes.text()).toContain('Total Billable (ZAR)');
+
+    const notifRes = await fetch(`${baseUrl}/api/notifications`, {
+      headers: { Authorization: `Bearer ${custToken}` },
+    });
+    expect(notifRes.status).toBe(200);
+
+    // Business admin cannot browse directory or view other businesses/services (403)
+    const adminBrowseRes = await fetch(`${baseUrl}/api/providers?status=published`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(adminBrowseRes.status).toBe(403);
+
+    const otherProv = await prisma.provider.findFirst({
+      where: { id: { not: provider.id } },
+      select: { id: true },
+    });
+    expect(otherProv).toBeTruthy();
+
+    const adminOtherProvRes = await fetch(`${baseUrl}/api/providers/${otherProv!.id}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(adminOtherProvRes.status).toBe(403);
+
+    const adminOtherSvcRes = await fetch(
+      `${baseUrl}/api/services?provider_id=${otherProv!.id}`,
+      { headers: { Authorization: `Bearer ${adminToken}` } },
+    );
+    expect(adminOtherSvcRes.status).toBe(403);
+
+    const adminOwnProvRes = await fetch(`${baseUrl}/api/providers/${provider.id}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(adminOwnProvRes.status).toBe(200);
+
+    await fetch(`${baseUrl}/api/providers/${provider.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ require_booking_approval: false }),
+    });
+    await prisma.review.deleteMany({ where: { id: review.id } });
+    await prisma.booking.deleteMany({
+      where: { id: { in: [pendingBooking.id, ...bulkBody.created.map((b: any) => b.id)] } },
+    });
+    await prisma.supportTicket.deleteMany({ where: { id: ticketBody.ticketId } });
+    expect(custUser.id).toBeTruthy();
+  });
 });

@@ -141,6 +141,15 @@ router.post('/login', loginRateLimit, validate(loginSchema), async (req, res) =>
       return unauthorized(res, 'Invalid email or password.');
     }
 
+    if (user.isBlocked && user.role !== 'master') {
+      return sendError(
+        res,
+        403,
+        'Your account has been blocked due to a policy violation. Please contact support.',
+        { code: 'USER_BLOCKED' },
+      );
+    }
+
     const effectiveProviderId = user.providerId || user.ownedProviders[0]?.id || null;
 
     if (effectiveProviderId && user.role !== 'master') {

@@ -44,6 +44,7 @@ interface AuthContextValue {
   isManager: boolean;
   isCustomer: boolean;
   isEmployee: boolean;
+  isBusinessUser: boolean;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -152,6 +153,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isManager: user?.role === 'manager',
     isCustomer: user?.role === 'customer',
     isEmployee: user?.role === 'employee',
+    isBusinessUser:
+      Boolean(user?.providerId) &&
+      (user?.role === 'admin' || user?.role === 'manager' || user?.role === 'employee'),
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

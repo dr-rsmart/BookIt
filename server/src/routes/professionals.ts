@@ -13,7 +13,7 @@ import { requireAuth, optionalAuth, invalidateLiveRoleCache } from '../middlewar
 import { serializeProfessional } from '../serializers.js';
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
 import { broadcastEvent, disconnectUserClients } from '../sse.js';
-import { canManageProvider } from '../tenantPolicy.js';
+import { canManageProvider, isBusinessStaff } from '../tenantPolicy.js';
 import { DEFAULT_PASSWORD } from '../passwords.js';
 import { parsePagination, setPageHeaders } from '../pagination.js';
 import { badRequest, notFound, accessDenied, internalError } from '../errorResponse.js';
@@ -27,8 +27,21 @@ router.get('/', optionalAuth, async (req, res) => {
     const activeParam = req.query.active as string | undefined;
     const meta = parsePagination(req, { defaultLimit: 100, maxLimit: 300 });
 
+    if (isBusinessStaff(req.authUser)) {
+      if (providerId && providerId !== req.authUser!.providerId) {
+        return accessDenied(
+          res,
+          'Business accounts cannot view team members of other businesses.',
+        );
+      }
+    }
+
     const where: Prisma.ProfessionalWhereInput = {};
-    if (providerId) where.providerId = providerId;
+    if (isBusinessStaff(req.authUser)) {
+      where.providerId = req.authUser!.providerId!;
+    } else if (providerId) {
+      where.providerId = providerId;
+    }
     if (activeParam === 'true') where.active = true;
     else if (activeParam === 'false') where.active = false;
 

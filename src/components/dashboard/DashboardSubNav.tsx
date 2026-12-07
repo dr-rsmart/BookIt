@@ -7,6 +7,8 @@ import { NavLink, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   CalendarCheck,
+  CalendarDays,
+  BarChart3,
   Clock,
   Briefcase,
   Users,
@@ -30,6 +32,8 @@ export default function DashboardSubNav() {
       label: template ? template.terminology.bookingsNavLabel : 'Bookings',
       icon: CalendarCheck,
     },
+    { to: '/dashboard/calendar', label: 'Calendar', icon: CalendarDays },
+    { to: '/dashboard/reports', label: 'Reports', icon: BarChart3 },
     { to: '/dashboard/availability', label: 'Availability', icon: Clock },
     {
       to: '/dashboard/services',

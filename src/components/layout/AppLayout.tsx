@@ -20,7 +20,6 @@ import {
   User,
   Compass,
   LayoutDashboard,
-  Building2,
   LogIn,
   UserPlus,
 } from 'lucide-react';
@@ -30,6 +29,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useSSEConnection, useSSEStatus } from '../../hooks/useSSE';
 import { masterApi } from '../../services/api';
 import { Button, BookItLogo } from '../ui';
+import NotificationBell from './NotificationBell';
 import { cn } from '../../lib/utils';
 
 const navLinkClass = ({ isActive }: { isActive: boolean }) =>
@@ -39,7 +39,7 @@ const navLinkClass = ({ isActive }: { isActive: boolean }) =>
   );
 
 export default function AppLayout() {
-  const { user, isAuthenticated, logout, refresh, isMaster, isAdmin } = useAuth();
+  const { user, isAuthenticated, logout, refresh, isMaster, isAdmin, isBusinessUser } = useAuth();
   const { resolvedTheme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
@@ -67,13 +67,20 @@ export default function AppLayout() {
 
   const mobileBottomItems = isAuthenticated
     ? [
-        { to: '/', label: 'Browse', icon: Compass, end: true },
+        ...(!isBusinessUser ? [{ to: '/', label: 'Browse', icon: Compass, end: true }] : []),
+        ...(isBusinessUser
+          ? [
+              {
+                to: '/dashboard',
+                label: 'Dashboard',
+                icon: LayoutDashboard,
+              },
+            ]
+          : []),
         { to: '/my-bookings', label: 'Bookings', icon: CalendarCheck },
-        {
-          to: '/dashboard',
-          label: user?.providerId ? 'Dashboard' : 'Business',
-          icon: LayoutDashboard,
-        },
+        ...(!isBusinessUser && isMaster
+          ? [{ to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard }]
+          : []),
         ...(isMaster
           ? [{ to: '/master', label: 'Master', icon: ShieldCheck }]
           : isAdmin || user?.role === 'manager'
@@ -83,7 +90,6 @@ export default function AppLayout() {
       ]
     : [
         { to: '/', label: 'Browse', icon: Compass, end: true },
-        { to: '/dashboard', label: 'Businesses', icon: Building2 },
         { to: '/login', label: 'Sign in', icon: LogIn },
         { to: '/register', label: 'Register', icon: UserPlus },
       ];
@@ -125,22 +131,30 @@ export default function AppLayout() {
       {/* ── Sticky Header (like-for-like with Base44 + TimeTrack controls) ── */}
       <header className="safe-top sticky top-0 z-40 border-b border-border/60 bg-background/85 backdrop-blur-xl">
         <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-2 px-4 sm:h-16 sm:gap-3 sm:px-5">
-          <Link to="/" aria-label="BookIt! Home" className="flex shrink-0 items-center transition-opacity hover:opacity-90">
+          <Link
+            to={isBusinessUser ? '/dashboard' : '/'}
+            aria-label="BookIt! Home"
+            className="flex shrink-0 items-center transition-opacity hover:opacity-90"
+          >
             <BookItLogo size="md" />
           </Link>
 
           <nav className="hidden items-center gap-6 md:flex lg:gap-7">
-            <NavLink to="/" end className={navLinkClass}>
-              Browse
-            </NavLink>
-            {isAuthenticated && (
+            {!isBusinessUser && (
+              <NavLink to="/" end className={navLinkClass}>
+                Browse
+              </NavLink>
+            )}
+            {isAuthenticated && !isBusinessUser && (
               <NavLink to="/my-bookings" className={navLinkClass}>
                 My bookings
               </NavLink>
             )}
-            <NavLink to="/dashboard" className={navLinkClass}>
-              {user?.providerId ? 'Dashboard' : 'For businesses'}
-            </NavLink>
+            {(isBusinessUser || isMaster) && (
+              <NavLink to="/dashboard" className={navLinkClass}>
+                Dashboard
+              </NavLink>
+            )}
             {(isAdmin || user?.role === 'manager') && (
               <NavLink to="/audit" className={navLinkClass}>
                 <span className="inline-flex items-center gap-1">
@@ -188,6 +202,9 @@ export default function AppLayout() {
               </span>
             )}
 
+            {/* In-App & Push Notification Bell */}
+            {isAuthenticated && <NotificationBell />}
+
             {/* Theme Toggle */}
             <Button
               variant="ghost"
@@ -228,13 +245,6 @@ export default function AppLayout() {
                 <Button variant="ghost" size="sm" onClick={() => navigate('/login')}>
                   Sign in
                 </Button>
-                <Button
-                  size="sm"
-                  className="hidden rounded-full sm:inline-flex"
-                  onClick={() => navigate('/register')}
-                >
-                  List your business
-                </Button>
               </>
             )}
           </div>
@@ -242,17 +252,21 @@ export default function AppLayout() {
 
         {/* Mobile Secondary Scrollable Nav */}
         <nav className="no-scrollbar flex items-center gap-5 overflow-x-auto border-t border-border/60 px-4 py-2 md:hidden">
-          <NavLink to="/" end className={navLinkClass}>
-            Browse
-          </NavLink>
-          {isAuthenticated && (
+          {!isBusinessUser && (
+            <NavLink to="/" end className={navLinkClass}>
+              Browse
+            </NavLink>
+          )}
+          {isAuthenticated && !isBusinessUser && (
             <NavLink to="/my-bookings" className={navLinkClass}>
               My bookings
             </NavLink>
           )}
-          <NavLink to="/dashboard" className={navLinkClass}>
-            {user?.providerId ? 'Dashboard' : 'For businesses'}
-          </NavLink>
+          {(isBusinessUser || isMaster) && (
+            <NavLink to="/dashboard" className={navLinkClass}>
+              Dashboard
+            </NavLink>
+          )}
           {isAuthenticated && (
             <NavLink to="/profile" className={navLinkClass}>
               Profile
@@ -271,11 +285,6 @@ export default function AppLayout() {
           {(isMaster || user?.originalRole === 'master') && (
             <NavLink to="/demo" className={navLinkClass}>
               Simulator
-            </NavLink>
-          )}
-          {!isAuthenticated && (
-            <NavLink to="/register" className={navLinkClass}>
-              List your business
             </NavLink>
           )}
         </nav>

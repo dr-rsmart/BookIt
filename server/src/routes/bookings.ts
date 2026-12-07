@@ -16,8 +16,11 @@ import { broadcastEvent } from '../sse.js';
 import { businessNow } from '../timezone.js';
 import { isSlotExpiredByCutoff } from '../overlap.js';
 import { recordBookingCreated, recordBookingCancelled } from '../metrics.js';
-import { canManageProvider, canMutateBooking } from '../tenantPolicy.js';
+import { canManageProvider, canMutateBooking, isBusinessStaff } from '../tenantPolicy.js';
 import { parsePagination, setPageHeaders } from '../pagination.js';
+import { validate, bulkBookingSchema } from '../validation.js';
+import { notifyUser } from '../notifications.js';
+import { computeProviderReport, csvEscape } from '../report.js';
 import {
   badRequest,
   notFound,
@@ -27,6 +30,107 @@ import {
 } from '../errorResponse.js';
 
 const router = Router();
+
+const BOOKING_STATUSES = ['pending', 'confirmed', 'completed', 'cancelled', 'no_show'] as const;
+
+// ── GET /api/bookings/report & /api/bookings/report/export ──
+router.get('/report', requireAuth, async (req, res) => {
+  try {
+    const authUser = req.authUser!;
+    const providerId = String(
+      req.query.provider_id || req.query.providerId || authUser.providerId || '',
+    );
+    if (!providerId) return badRequest(res, 'Provider ID is required.');
+    if (!(await canManageProvider(authUser, providerId))) {
+      return accessDenied(res, 'You do not have permission to view reports for this business.');
+    }
+
+    const { dateStr: today } = businessNow();
+    const defaultFrom = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const fromDate = String(req.query.from || defaultFrom).slice(0, 10);
+    const toDate = String(req.query.to || today).slice(0, 10);
+
+    const report = await computeProviderReport(providerId, fromDate, toDate);
+    const { bookings: _raw, ...payload } = report;
+    return res.json(payload);
+  } catch (err) {
+    logger.error({ err }, '[bookings] Report error:');
+    return internalError(res, 'generating booking report');
+  }
+});
+
+router.get('/report/export', requireAuth, async (req, res) => {
+  try {
+    const authUser = req.authUser!;
+    const providerId = String(
+      req.query.provider_id || req.query.providerId || authUser.providerId || '',
+    );
+    if (!providerId) return badRequest(res, 'Provider ID is required.');
+    if (!(await canManageProvider(authUser, providerId))) {
+      return accessDenied(res, 'You do not have permission to export reports for this business.');
+    }
+
+    const { dateStr: today } = businessNow();
+    const defaultFrom = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const fromDate = String(req.query.from || defaultFrom).slice(0, 10);
+    const toDate = String(req.query.to || today).slice(0, 10);
+    const section = String(req.query.section || 'bookings');
+
+    const report = await computeProviderReport(providerId, fromDate, toDate);
+    const lines: string[] = [];
+
+    if (section === 'clients') {
+      lines.push(
+        'Customer Name,Email,Phone,Total Visits,Completed,No Shows,Cancelled,Total Billable (ZAR),First Visit,Last Visit',
+      );
+      for (const c of report.clients) {
+        lines.push(
+          [
+            csvEscape(c.name),
+            csvEscape(c.email),
+            csvEscape(c.phone),
+            c.visits,
+            c.completed,
+            c.no_show,
+            c.cancelled,
+            c.revenue.toFixed(2),
+            c.firstVisit,
+            c.lastVisit,
+          ].join(','),
+        );
+      }
+    } else {
+      lines.push(
+        'Date,Start Time,End Time,Customer Name,Customer Email,Customer Phone,Service,Professional,Status,Price (ZAR),Notes',
+      );
+      for (const b of report.bookings) {
+        lines.push(
+          [
+            b.date,
+            b.startTime,
+            b.endTime,
+            csvEscape(b.customerName),
+            csvEscape(b.customerEmail),
+            csvEscape(b.customerPhone || ''),
+            csvEscape(b.serviceName),
+            csvEscape(b.professionalName || ''),
+            b.status,
+            b.price != null ? Number(b.price).toFixed(2) : '',
+            csvEscape(b.notes || ''),
+          ].join(','),
+        );
+      }
+    }
+
+    const filename = `bookit-${section}-${fromDate}-to-${toDate}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(lines.join('\r\n'));
+  } catch (err) {
+    logger.error({ err }, '[bookings] Report export error:');
+    return internalError(res, 'exporting booking report');
+  }
+});
 
 // ── GET /api/bookings/stats ──
 // Provider Overview KPIs: todayCount, upcomingCount, pendingCount, revenue, todaySchedule
@@ -111,6 +215,7 @@ router.get('/', requireAuth, async (req, res) => {
     const tab = req.query.tab as string | undefined;
     const date = req.query.date as string | undefined;
     const dateGte = req.query.date_gte as string | undefined;
+    const dateLte = req.query.date_lte as string | undefined;
     const meta = parsePagination(req, { defaultLimit: 100, maxLimit: 500 });
 
     const { dateStr: today } = businessNow();
@@ -139,17 +244,23 @@ router.get('/', requireAuth, async (req, res) => {
       where.date = { gte: today };
       where.status = { in: ['pending', 'confirmed'] };
     } else if (tab && tab !== 'all') {
-      if (['pending', 'confirmed', 'completed', 'cancelled'].includes(tab)) {
+      if ((BOOKING_STATUSES as readonly string[]).includes(tab)) {
         where.status = tab as any;
       }
     } else if (status) {
-      if (['pending', 'confirmed', 'completed', 'cancelled'].includes(status)) {
+      if ((BOOKING_STATUSES as readonly string[]).includes(status)) {
         where.status = status as any;
       }
     }
 
-    if (date) where.date = date;
-    else if (dateGte) where.date = { gte: dateGte };
+    if (date) {
+      where.date = date;
+    } else if (dateGte || dateLte) {
+      where.date = {
+        ...(dateGte ? { gte: dateGte } : {}),
+        ...(dateLte ? { lte: dateLte } : {}),
+      };
+    }
 
     const [bookings, total] = await Promise.all([
       prisma.booking.findMany({
@@ -191,6 +302,13 @@ router.post('/', requireAuth, async (req, res) => {
 
     if (!providerId || !date || !startTime || !endTime) {
       return badRequest(res, 'Provider, date, start time, and end time are required.');
+    }
+
+    if (isBusinessStaff(authUser) && providerId !== authUser.providerId) {
+      return accessDenied(
+        res,
+        'Business accounts cannot book appointments at other businesses.',
+      );
     }
 
     const provider = await prisma.provider.findUnique({ where: { id: providerId } });
@@ -337,9 +455,12 @@ router.post('/', requireAuth, async (req, res) => {
             body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
               ? (body.metadata as Prisma.InputJsonValue)
               : ({} as Prisma.InputJsonValue),
-          status:
-            body.status && ['pending', 'confirmed', 'completed', 'cancelled'].includes(body.status)
+          status: isManager
+            ? body.status && (BOOKING_STATUSES as readonly string[]).includes(body.status)
               ? body.status
+              : 'confirmed'
+            : provider.requireBookingApproval
+              ? 'pending'
               : 'confirmed',
         },
       });
@@ -395,6 +516,34 @@ router.post('/', requireAuth, async (req, res) => {
       );
     }
 
+    void notifyUser({
+      userId: created.customerId,
+      email: created.customerEmail,
+      type: created.status === 'pending' ? 'booking_pending' : 'booking_confirmed',
+      title:
+        created.status === 'pending'
+          ? `Booking request sent to ${created.providerName}`
+          : `Booking confirmed at ${created.providerName}`,
+      body:
+        created.status === 'pending'
+          ? `Your request for ${created.serviceName} on ${created.date} at ${created.startTime} is awaiting business approval.`
+          : `You're booked for ${created.serviceName} on ${created.date} at ${created.startTime}.`,
+      data: { bookingId: created.id, providerId: created.providerId, status: created.status },
+    });
+
+    if (!isManager) {
+      void notifyUser({
+        providerId: created.providerId,
+        type: 'booking_new',
+        title:
+          created.status === 'pending'
+            ? `Approval required: ${created.customerName}`
+            : `New booking: ${created.customerName}`,
+        body: `${created.serviceName} on ${created.date} at ${created.startTime}.`,
+        data: { bookingId: created.id, providerId: created.providerId, status: created.status },
+      });
+    }
+
     return res.status(201).json(serialized);
   } catch (err: any) {
     if (err?.status === 409) {
@@ -405,6 +554,150 @@ router.post('/', requireAuth, async (req, res) => {
     }
     logger.error({ err }, '[bookings] Create error:');
     return internalError(res, 'creating booking');
+  }
+});
+
+// ── POST /api/bookings/bulk (Recurring / Advance Manual Bookings) ──
+router.post('/bulk', requireAuth, validate(bulkBookingSchema), async (req, res) => {
+  try {
+    const authUser = req.authUser!;
+    const { provider_id: providerId, series_id, items } = req.body;
+    if (!(await canManageProvider(authUser, providerId))) {
+      return accessDenied(res, 'You do not have permission to schedule bookings for this business.');
+    }
+    const provider = await prisma.provider.findUnique({ where: { id: providerId } });
+    if (!provider || !provider.isActive) return notFound(res, 'Business');
+
+    const seriesId = series_id || `series-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const createdList = [];
+      const skipped: Array<{ date: string; start_time: string; reason: string }> = [];
+
+      for (let idx = 0; idx < items.length; idx += 1) {
+        const item = items[idx];
+        const proId = item.professional_id ? String(item.professional_id) : null;
+
+        if (proId) {
+          const conflict = await tx.booking.findFirst({
+            where: {
+              providerId,
+              professionalId: proId,
+              date: item.date,
+              status: { in: ['pending', 'confirmed'] },
+              startTime: { lt: item.end_time },
+              endTime: { gt: item.start_time },
+            },
+          });
+          if (conflict) {
+            skipped.push({
+              date: item.date,
+              start_time: item.start_time,
+              reason: `Conflicts with ${conflict.customerName} (${conflict.startTime}–${conflict.endTime})`,
+            });
+            continue;
+          }
+        }
+
+        let resolvedSlotId: string | null = null;
+        if (proId) {
+          const slot = await tx.slot.findFirst({
+            where: { providerId, professionalId: proId, date: item.date, startTime: item.start_time, status: 'open' },
+          });
+          if (slot) {
+            const claimed = await tx.slot.updateMany({
+              where: { id: slot.id, status: 'open' },
+              data: { status: 'booked' },
+            });
+            if (claimed.count > 0) resolvedSlotId = slot.id;
+          }
+        }
+
+        const email = String(item.customer_email || '').toLowerCase().trim();
+        const matchedUser = email
+          ? await tx.user.findUnique({ where: { email }, select: { id: true } })
+          : null;
+        const price =
+          item.price === null || item.price === undefined || item.price === ''
+            ? null
+            : new Prisma.Decimal(Number(item.price));
+
+        const booking = await tx.booking.create({
+          data: {
+            providerId,
+            providerName: provider.name,
+            serviceId: item.service_id ? String(item.service_id) : null,
+            serviceName: item.service_name,
+            professionalId: proId,
+            professionalName: item.professional_name ? String(item.professional_name) : null,
+            slotId: resolvedSlotId,
+            customerId: matchedUser?.id ?? null,
+            customerName: item.customer_name.trim(),
+            customerEmail: email,
+            customerPhone: String(item.customer_phone || ''),
+            date: item.date,
+            startTime: item.start_time,
+            endTime: item.end_time,
+            price,
+            notes: String(item.notes || ''),
+            metadata: {
+              manual_booking: true,
+              series_id: seriesId,
+              series_occurrence: idx + 1,
+              series_total: items.length,
+            } as Prisma.InputJsonValue,
+            status: item.status || 'confirmed',
+          },
+        });
+
+        if (resolvedSlotId) {
+          await tx.slot.update({ where: { id: resolvedSlotId }, data: { bookingId: booking.id } });
+        }
+        createdList.push(booking);
+      }
+      return { createdList, skipped };
+    });
+
+    for (const b of result.createdList) {
+      recordBookingCreated();
+      broadcastEvent('booking:created', { booking: serializeBooking(b) }, { providerId: b.providerId, customerId: b.customerId });
+    }
+
+    if (result.createdList.length > 0) {
+      const first = result.createdList[0];
+      logAudit({
+        entity: 'Booking',
+        entityId: first.id,
+        action: 'bulk_create',
+        actorId: authUser.id,
+        actorEmail: authUser.email,
+        actorRole: authUser.role,
+        ipAddress: getClientIp(req),
+        providerId,
+        justification: `Scheduled ${result.createdList.length} advance bookings for ${first.customerName}`,
+      });
+      if (first.customerEmail || first.customerId) {
+        void notifyUser({
+          userId: first.customerId,
+          email: first.customerEmail,
+          type: 'booking_series_confirmed',
+          title: `${result.createdList.length} appointments scheduled at ${provider.name}`,
+          body: `${first.serviceName} starting ${first.date} at ${first.startTime} (${result.createdList.length} sessions).`,
+          data: { seriesId, providerId, count: result.createdList.length },
+        });
+      }
+    }
+
+    return res.status(201).json({
+      series_id: seriesId,
+      created: result.createdList.map(serializeBooking),
+      skipped: result.skipped,
+      createdCount: result.createdList.length,
+      skippedCount: result.skipped.length,
+    });
+  } catch (err) {
+    logger.error({ err }, '[bookings] Bulk create error:');
+    return internalError(res, 'scheduling recurring bookings');
   }
 });
 
@@ -422,6 +715,7 @@ async function handleUpdateBooking(req: Request, res: Response) {
       | 'confirmed'
       | 'completed'
       | 'cancelled'
+      | 'no_show'
       | undefined;
 
     const permission = await canMutateBooking(authUser, existing, newStatus);
@@ -433,7 +727,7 @@ async function handleUpdateBooking(req: Request, res: Response) {
 
     const updated = await prisma.$transaction(async (tx) => {
       const data: Prisma.BookingUpdateInput = {};
-      if (newStatus && ['pending', 'confirmed', 'completed', 'cancelled'].includes(newStatus)) {
+      if (newStatus && (BOOKING_STATUSES as readonly string[]).includes(newStatus)) {
         data.status = newStatus;
       }
       if (isManager) {
@@ -525,6 +819,38 @@ async function handleUpdateBooking(req: Request, res: Response) {
       );
     }
 
+    // Notify customer (and business when cancelled by customer) on approval / cancellation
+    if (newStatus && newStatus !== existing.status) {
+      if (newStatus === 'confirmed' && existing.status === 'pending') {
+        void notifyUser({
+          userId: updated.customerId,
+          email: updated.customerEmail,
+          type: 'booking_approved',
+          title: `Booking approved by ${updated.providerName}`,
+          body: `Your appointment for ${updated.serviceName} on ${updated.date} at ${updated.startTime} is confirmed.`,
+          data: { bookingId: updated.id, providerId: updated.providerId, status: 'confirmed' },
+        });
+      } else if (newStatus === 'cancelled') {
+        void notifyUser({
+          userId: updated.customerId,
+          email: updated.customerEmail,
+          type: 'booking_cancelled',
+          title: `Appointment cancelled — ${updated.providerName}`,
+          body: `Your booking for ${updated.serviceName} on ${updated.date} at ${updated.startTime} has been cancelled.`,
+          data: { bookingId: updated.id, providerId: updated.providerId, status: 'cancelled' },
+        });
+        if (!isManager) {
+          void notifyUser({
+            providerId: updated.providerId,
+            type: 'booking_cancelled_by_customer',
+            title: `Booking cancelled by ${updated.customerName}`,
+            body: `${updated.serviceName} on ${updated.date} at ${updated.startTime} was cancelled and the slot reopened.`,
+            data: { bookingId: updated.id, providerId: updated.providerId },
+          });
+        }
+      }
+    }
+
     return res.json(afterObj);
   } catch (err) {
     logger.error({ err }, '[bookings] Update error:');
@@ -570,6 +896,16 @@ router.post('/:id/remind', requireAuth, async (req, res) => {
       { booking: serialized },
       { providerId: updated.providerId, customerId: updated.customerId },
     );
+
+    void notifyUser({
+      userId: updated.customerId,
+      email: updated.customerEmail,
+      providerId: updated.providerId,
+      type: 'booking_reminder',
+      title: `Reminder: ${updated.serviceName} at ${updated.providerName}`,
+      body: `You have an upcoming appointment on ${updated.date} at ${updated.startTime}.`,
+      data: { bookingId: updated.id, providerId: updated.providerId },
+    });
 
     return res.json(serialized);
   } catch (err) {

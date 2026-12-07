@@ -215,6 +215,13 @@ export default function Register() {
             Log in
           </Link>
         </p>
+        <p className="mt-3 text-center text-xs text-muted-foreground">
+          Customer sign-up only. Business accounts are onboarded by the BookIt! team —{' '}
+          <Link to="/support?topic=business" className="font-medium text-primary hover:underline">
+            contact us to list your business
+          </Link>
+          .
+        </p>
       </div>
     </div>
   );

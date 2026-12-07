@@ -8,9 +8,10 @@
 
 import prisma from './prisma.js';
 import { logger } from './logger.js';
-import { businessNow, businessDateStr } from './timezone.js';
+import { businessNow, businessDateStr, businessTimeToEpoch } from './timezone.js';
 import { isSlotExpiredByCutoff } from './overlap.js';
 import { broadcastEvent } from './sse.js';
+import { notifyUser } from './notifications.js';
 
 let cronTimer: NodeJS.Timeout | null = null;
 const INSTANCE_ID = `bt-node-${process.pid}-${Math.random().toString(36).slice(2, 7)}`;
@@ -47,21 +48,33 @@ export async function runBookingMaintenanceTick(): Promise<void> {
 
   try {
     const { dateStr, timeStr } = businessNow();
+    const nowMs = Date.now();
 
-    // Auto-stamp reminders for tomorrow's confirmed/pending appointments in business timezone (SAST)
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    const tomorrowStr = businessDateStr(tomorrow);
+    // Auto-stamp and deliver reminders according to each business's configured lead time
+    // (default 1440 min = 24h; supports 1h up to 7 days).
+    const maxHorizonDate = businessDateStr(new Date(nowMs + 8 * 24 * 60 * 60 * 1000));
 
-    const dueReminders = await prisma.booking.findMany({
+    const candidateReminders = await prisma.booking.findMany({
       where: {
-        date: { in: [dateStr, tomorrowStr] },
+        date: { gte: dateStr, lte: maxHorizonDate },
         status: { in: ['confirmed', 'pending'] },
         reminderSentAt: null,
       },
-      take: 50,
+      include: {
+        provider: {
+          select: { reminderMinutesBefore: true },
+        },
+      },
+      take: 100,
     });
 
-    for (const b of dueReminders) {
+    for (const b of candidateReminders) {
+      const leadMinutes = Math.max(5, b.provider?.reminderMinutesBefore ?? 1440);
+      const startEpoch = businessTimeToEpoch(b.date, b.startTime);
+      if (Number.isNaN(startEpoch)) continue;
+      const msUntilStart = startEpoch - nowMs;
+      if (msUntilStart <= 0 || msUntilStart > leadMinutes * 60_000) continue;
+
       await prisma.booking.update({
         where: { id: b.id },
         data: { reminderSentAt: new Date() },
@@ -71,12 +84,25 @@ export async function runBookingMaintenanceTick(): Promise<void> {
         { bookingId: b.id, providerId: b.providerId },
         { providerId: b.providerId, customerId: b.customerId },
       );
+      void notifyUser({
+        userId: b.customerId,
+        email: b.customerEmail,
+        providerId: b.providerId,
+        type: 'booking_reminder',
+        title: `Upcoming appointment at ${b.providerName}`,
+        body: `Reminder: ${b.serviceName} on ${b.date} at ${b.startTime}.`,
+        data: { bookingId: b.id, providerId: b.providerId, date: b.date, startTime: b.startTime },
+      });
     }
 
     // Auto-complete past confirmed bookings whose end time has passed
+    // (only for businesses with autoCompleteBookings enabled, so manual no-show marking isn't masked)
     const pastDue = await prisma.booking.findMany({
       where: {
         status: 'confirmed',
+        provider: {
+          autoCompleteBookings: true,
+        },
         OR: [
           { date: { lt: dateStr } },
           { date: dateStr, endTime: { lte: timeStr } },

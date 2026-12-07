@@ -6,7 +6,7 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { Search, MapPin, ArrowRight, X } from 'lucide-react';
 import { providersApi, type ProviderRecord } from '../services/api';
 import { Input, Skeleton, BookItIcon } from '../components/ui';
@@ -17,6 +17,7 @@ import {
   cn,
 } from '../lib/utils';
 import { useSSE } from '../hooks/useSSE';
+import { useAuth } from '../context/AuthContext';
 
 function ProviderCard({ provider }: { provider: ProviderRecord }) {
   const { Icon, label } = getCategoryMeta(provider.category);
@@ -77,12 +78,14 @@ function ProviderCard({ provider }: { provider: ProviderRecord }) {
 }
 
 export default function Browse() {
+  const { isBusinessUser } = useAuth();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
   const [providers, setProviders] = useState<ProviderRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
   const fetchProviders = useCallback(async () => {
+    if (isBusinessUser) return;
     setLoading(true);
     try {
       const res = await providersApi.list({
@@ -97,7 +100,7 @@ export default function Browse() {
     } finally {
       setLoading(false);
     }
-  }, [query, category]);
+  }, [query, category, isBusinessUser]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -109,6 +112,10 @@ export default function Browse() {
   useSSE(['provider:created', 'provider:updated'], () => {
     void fetchProviders();
   });
+
+  if (isBusinessUser) {
+    return <Navigate to="/dashboard" replace />;
+  }
 
   return (
     <div>
@@ -204,7 +211,7 @@ export default function Browse() {
           <div className="mt-8 rounded-3xl border border-dashed border-border px-6 py-14 text-center sm:mt-10 sm:py-16">
             <p className="font-display text-xl text-foreground">Nothing here yet</p>
             <p className="mt-2 text-sm text-muted-foreground">
-              Try another category, or run a business? List it from the For businesses page.
+              Try another category, or contact our team via Support to apply to list your business.
             </p>
           </div>
         ) : (

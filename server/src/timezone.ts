@@ -48,3 +48,42 @@ export function businessNow(tz = getBusinessTimezone()): {
     minute,
   };
 }
+
+/**
+ * Converts a business-local date (YYYY-MM-DD) + time (HH:mm) into a UTC epoch (ms)
+ * for the configured business timezone. Uses a two-pass Intl correction, which
+ * converges exactly for fixed-offset zones such as Africa/Johannesburg (UTC+2).
+ */
+export function businessTimeToEpoch(
+  dateStr: string,
+  timeStr: string,
+  tz = getBusinessTimezone(),
+): number {
+  const target = Date.parse(`${dateStr}T${timeStr}:00Z`);
+  if (Number.isNaN(target)) return NaN;
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  let ts = target;
+  for (let i = 0; i < 2; i += 1) {
+    const parts = fmt.formatToParts(new Date(ts));
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value || '0');
+    const asUtc = Date.UTC(
+      get('year'),
+      get('month') - 1,
+      get('day'),
+      get('hour') % 24,
+      get('minute'),
+      get('second'),
+    );
+    ts += target - asUtc;
+  }
+  return ts;
+}

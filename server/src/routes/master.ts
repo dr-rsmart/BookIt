@@ -18,7 +18,8 @@ import {
 } from '../middleware/auth.js';
 import { isMasterAuthorized } from '../masterAuth.js';
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
-import { disconnectTenantClients } from '../sse.js';
+import { disconnectTenantClients, disconnectUserClients } from '../sse.js';
+import { validate, blockUserSchema } from '../validation.js';
 import { DEFAULT_PASSWORD } from '../passwords.js';
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from '../authSession.js';
 import { businessNow } from '../timezone.js';
@@ -640,6 +641,181 @@ router.get('/operators', async (_req, res) => {
   } catch (err) {
     logger.error({ err }, '[master] List operators error:');
     return internalError(res, 'listing master operators');
+  }
+});
+
+router.get('/users', async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const role = String(req.query.role || '').trim();
+    const where: Prisma.UserWhereInput = {};
+    if (role && ['master', 'admin', 'manager', 'employee', 'customer'].includes(role)) {
+      where.role = role as any;
+    }
+    if (search) {
+      where.OR = [
+        { email: { contains: search, mode: 'insensitive' } },
+        { fullName: { contains: search, mode: 'insensitive' } },
+      ];
+    }
+    const users = await prisma.user.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+      include: {
+        provider: { select: { id: true, name: true } },
+        _count: { select: { bookings: true } },
+      },
+    });
+    return res.json({
+      items: users.map((u) => ({
+        id: u.id,
+        email: u.email,
+        fullName: u.fullName,
+        phone: u.phone || '',
+        role: u.role,
+        providerId: u.providerId,
+        providerName: u.provider?.name || null,
+        isBlocked: Boolean(u.isBlocked),
+        blockedReason: u.blockedReason || '',
+        bookingCount: u._count.bookings,
+        createdAt: u.createdAt.toISOString(),
+      })),
+    });
+  } catch (err) {
+    logger.error({ err }, '[master] List users error:');
+    return internalError(res, 'listing users');
+  }
+});
+
+router.patch('/users/:id/block', validate(blockUserSchema), async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const { isBlocked, reason } = req.body;
+    const target = await prisma.user.findUnique({ where: { id } });
+    if (!target) return notFound(res, 'User');
+    if (target.role === 'master') return badRequest(res, 'Master accounts cannot be blocked.');
+    const updated = await prisma.user.update({
+      where: { id },
+      data: {
+        isBlocked,
+        blockedReason: isBlocked ? String(reason || 'Policy violation').trim() : '',
+        pwdEpoch: { increment: 1 },
+      },
+    });
+    invalidateLiveRoleCache(id);
+    if (isBlocked) disconnectUserClients(id);
+    logAudit({
+      entity: 'User',
+      entityId: id,
+      action: isBlocked ? 'block_user' : 'unblock_user',
+      actorId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
+      actorRole: 'master',
+      ipAddress: getClientIp(req),
+    });
+    return res.json({
+      success: true,
+      isBlocked: updated.isBlocked,
+      message: `User ${updated.email} ${isBlocked ? 'blocked' : 'unblocked'}.`,
+    });
+  } catch (err) {
+    logger.error({ err }, '[master] Block user error:');
+    return internalError(res, 'updating user block status');
+  }
+});
+
+router.delete('/users/:id', async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    if (id === req.authUser!.id) return badRequest(res, 'Cannot delete your own Master account.');
+    const target = await prisma.user.findUnique({ where: { id } });
+    if (!target) return notFound(res, 'User');
+    if (target.role === 'master') return badRequest(res, 'Master accounts cannot be deleted.');
+    const { dateStr: today } = businessNow();
+    await prisma.$transaction(async (tx) => {
+      const upcoming = await tx.booking.findMany({
+        where: {
+          OR: [{ customerId: id }, { customerEmail: { equals: target.email, mode: 'insensitive' } }],
+          date: { gte: today },
+          status: { in: ['pending', 'confirmed'] },
+        },
+      });
+      for (const b of upcoming) {
+        await tx.booking.update({ where: { id: b.id }, data: { status: 'cancelled' } });
+        if (b.slotId) {
+          await tx.slot.updateMany({ where: { id: b.slotId }, data: { status: 'open', bookingId: null } });
+        }
+      }
+      await tx.user.delete({ where: { id } });
+    });
+    invalidateLiveRoleCache(id);
+    disconnectUserClients(id);
+    logAudit({
+      entity: 'User',
+      entityId: id,
+      action: 'master_delete_user',
+      actorId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
+      actorRole: 'master',
+      ipAddress: getClientIp(req),
+    });
+    return res.json({ success: true, message: `Account ${target.email} deleted.` });
+  } catch (err) {
+    logger.error({ err }, '[master] Delete user error:');
+    return internalError(res, 'deleting user account');
+  }
+});
+
+router.get('/tickets', async (req, res) => {
+  try {
+    const status = String(req.query.status || '').trim();
+    const where: Prisma.SupportTicketWhereInput =
+      status === 'open' || status === 'resolved' ? { status } : {};
+    const items = await prisma.supportTicket.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return res.json({
+      items: items.map((t) => ({
+        id: t.id,
+        type: t.type,
+        name: t.name,
+        email: t.email,
+        message: t.message,
+        provider_id: t.providerId,
+        target_user_id: t.targetUserId,
+        booking_id: t.bookingId,
+        status: t.status,
+        created_date: t.createdAt.toISOString(),
+        resolved_at: t.resolvedAt ? t.resolvedAt.toISOString() : null,
+      })),
+    });
+  } catch (err) {
+    logger.error({ err }, '[master] List tickets error:');
+    return internalError(res, 'listing support tickets');
+  }
+});
+
+router.patch('/tickets/:id', async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const nextStatus = req.body?.status === 'open' ? 'open' : 'resolved';
+    const existing = await prisma.supportTicket.findUnique({ where: { id } });
+    if (!existing) return notFound(res, 'Support ticket');
+    const updated = await prisma.supportTicket.update({
+      where: { id },
+      data: { status: nextStatus, resolvedAt: nextStatus === 'resolved' ? new Date() : null },
+    });
+    return res.json({
+      success: true,
+      status: updated.status,
+      message: `Ticket marked as ${updated.status}.`,
+    });
+  } catch (err) {
+    logger.error({ err }, '[master] Update ticket error:');
+    return internalError(res, 'updating support ticket');
   }
 });
 

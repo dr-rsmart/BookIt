@@ -46,6 +46,11 @@ export interface ProviderRecord {
   registrationNumber?: string;
   primaryContactName?: string;
   slot_cutoff_minutes: number;
+  require_booking_approval: boolean;
+  auto_complete_bookings: boolean;
+  reminder_minutes_before: number;
+  booking_policy: string;
+  cancellation_policy: string;
   created_date: string;
   updated_date: string;
 }
@@ -178,7 +183,7 @@ export interface BookingRecord {
   price: number | null;
   notes: string;
   metadata: Record<string, unknown>;
-  status: 'pending' | 'confirmed' | 'completed' | 'cancelled';
+  status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show';
   reminder_sent_at: string | null;
   created_date: string;
   updated_date: string;
@@ -195,9 +200,23 @@ export const DEFAULT_WORKING_HOURS: WorkingHoursDay[] = [
 ];
 
 export function serializeProvider(
-  p: Omit<Provider, 'templateId' | 'slotCutoffMinutes'> & {
+  p: Omit<
+    Provider,
+    | 'templateId'
+    | 'slotCutoffMinutes'
+    | 'requireBookingApproval'
+    | 'autoCompleteBookings'
+    | 'reminderMinutesBefore'
+    | 'bookingPolicy'
+    | 'cancellationPolicy'
+  > & {
     templateId?: string | null;
     slotCutoffMinutes?: number | null;
+    requireBookingApproval?: boolean | null;
+    autoCompleteBookings?: boolean | null;
+    reminderMinutesBefore?: number | null;
+    bookingPolicy?: string | null;
+    cancellationPolicy?: string | null;
   },
 ): ProviderRecord {
   const rawHours = Array.isArray(p.workingHours)
@@ -231,6 +250,14 @@ export function serializeProvider(
       typeof p.slotCutoffMinutes === 'number' && !Number.isNaN(p.slotCutoffMinutes)
         ? Math.max(0, p.slotCutoffMinutes)
         : 15,
+    require_booking_approval: Boolean(p.requireBookingApproval),
+    auto_complete_bookings: p.autoCompleteBookings !== false,
+    reminder_minutes_before:
+      typeof p.reminderMinutesBefore === 'number' && !Number.isNaN(p.reminderMinutesBefore)
+        ? Math.max(5, p.reminderMinutesBefore)
+        : 1440,
+    booking_policy: p.bookingPolicy || '',
+    cancellation_policy: p.cancellationPolicy || '',
     created_date: p.createdAt.toISOString(),
     updated_date: p.updatedAt.toISOString(),
   };

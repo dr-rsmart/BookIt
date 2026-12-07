@@ -6,16 +6,17 @@
  */
 
 import { useState } from 'react';
-import { Check, CheckCircle2, Bell, Loader2 } from 'lucide-react';
+import { Check, CheckCircle2, Bell, Loader2, UserX, Flag, Mail } from 'lucide-react';
 import { toast } from 'sonner';
-import { bookingsApi, type BookingRecord } from '../../services/api';
-import { Badge, Button, ConfirmDialog } from '../ui';
+import { bookingsApi, supportApi, type BookingRecord } from '../../services/api';
+import { Badge, Button, ConfirmDialog, DialogModal, Label, Textarea } from '../ui';
 import {
   cn,
   formatDateHuman,
   formatTime12,
   formatZAR,
   STATUS_BADGE_CLASSES,
+  formatStatusLabel,
   formatBookingMetadataBadges,
   resolveCategoryTemplate,
   getBookingOperationalStage,
@@ -32,6 +33,9 @@ export default function BookingRow({
   onChange: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [reporting, setReporting] = useState(false);
   const resolvedTemplate =
     template || resolveCategoryTemplate(String(booking.metadata?.template_id || ''), null);
   const metadataBadges = formatBookingMetadataBadges(booking.metadata);
@@ -99,7 +103,7 @@ export default function BookingRow({
           </p>
         </div>
         <Badge variant="outline" className={STATUS_BADGE_CLASSES[booking.status]}>
-          {booking.status}
+          {formatStatusLabel(booking.status)}
         </Badge>
       </div>
 
@@ -200,6 +204,17 @@ export default function BookingRow({
           </Button>
         )}
         {isActive && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="rounded-full"
+            disabled={busy}
+            onClick={() => updateStatus('no_show')}
+          >
+            <UserX className="mr-1.5 h-3.5 w-3.5" /> No show
+          </Button>
+        )}
+        {isActive && (
           <ConfirmDialog
             title="Cancel this appointment?"
             description={`${booking.customer_name || 'The customer'} will lose the slot and it opens up again.`}
@@ -216,7 +231,84 @@ export default function BookingRow({
             }
           />
         )}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="rounded-full text-muted-foreground hover:text-destructive"
+          onClick={() => {
+            setReportReason('');
+            setReportOpen(true);
+          }}
+        >
+          <Flag className="mr-1.5 h-3.5 w-3.5" /> Report user
+        </Button>
       </div>
+
+      <DialogModal
+        open={reportOpen}
+        onOpenChange={setReportOpen}
+        title={`Report ${booking.customer_name || booking.customer_email || 'Customer'}`}
+        footer={
+          <>
+            <a
+              href={`mailto:support@bookit.co.za?subject=${encodeURIComponent(
+                `Bad User Report: ${booking.customer_email || booking.customer_name}`,
+              )}&body=${encodeURIComponent(
+                `Business: ${booking.provider_name}\nCustomer: ${booking.customer_name} (${booking.customer_email})\nBooking ID: ${booking.id}\nReason: ${reportReason}`,
+              )}`}
+              className="inline-flex h-9 items-center justify-center rounded-md border border-input px-3 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              <Mail className="mr-1.5 h-3.5 w-3.5" /> Email BookIt! Support
+            </a>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={reporting || reportReason.trim().length < 3}
+              onClick={async () => {
+                setReporting(true);
+                try {
+                  const res = await supportApi.createTicket({
+                    type: 'report_user',
+                    email: booking.customer_email || 'report@bookit.co.za',
+                    name: booking.customer_name,
+                    provider_id: booking.provider_id,
+                    target_user_id: booking.customer_id || undefined,
+                    booking_id: booking.id,
+                    message: `Reported customer ${booking.customer_name} (${booking.customer_email}) on booking ${booking.id}: ${reportReason.trim()}`,
+                  });
+                  toast.success(res.message);
+                  setReportOpen(false);
+                } catch (err: any) {
+                  toast.error(err.message || 'Could not submit user report');
+                } finally {
+                  setReporting(false);
+                }
+              }}
+            >
+              {reporting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Submit report
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <p className="text-xs text-muted-foreground">
+            Report repeated no-shows, abusive behaviour, or fraudulent bookings. Our team will
+            review and block or delete the user’s account.
+          </p>
+          <div>
+            <Label htmlFor={`rep-${booking.id}`}>Reason for reporting</Label>
+            <Textarea
+              id={`rep-${booking.id}`}
+              rows={3}
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              placeholder="e.g. Repeated no-shows without notice, abusive messages…"
+              className="mt-1.5"
+            />
+          </div>
+        </div>
+      </DialogModal>
     </div>
   );
 }

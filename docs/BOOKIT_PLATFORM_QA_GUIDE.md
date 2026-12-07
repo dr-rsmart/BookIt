@@ -134,7 +134,7 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 ## 5. Frequently Asked Questions (Q&A) — Business Owners, Managers & Staff
 
 ### Q6: How do I list a new business on BookIt!?
-**A:** Sign in (or register a new account), tap **For businesses** (or the **Business** icon on the mobile bottom bar), and complete the **List your business** form. Once submitted, your business is immediately published and linked to your account as its Owner/Admin.
+**A:** Business accounts are onboarded by the BookIt! platform team (Master-only registration). Customers do not see business menus or a "For businesses" entry; to list a business, contact the team via **Support → Business enquiry**. Once provisioned, the Owner/Admin signs in and manages the workspace from **Dashboard**.
 
 ### Q7: What is the fastest way to open availability slots for an entire week or month?
 **A:** Go to **Dashboard → Availability** and use the **Bulk Slot Generator**:

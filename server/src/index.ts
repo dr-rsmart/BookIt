@@ -37,6 +37,9 @@ import masterRoutes from './routes/master.js';
 import uploadRoutes from './routes/uploads.js';
 import healthRoutes from './routes/health.js';
 import metricsRoutes from './routes/metrics.js';
+import supportRoutes from './routes/support.js';
+import reviewRoutes from './routes/reviews.js';
+import notificationRoutes from './routes/notifications.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -159,6 +162,9 @@ apiRouter.use('/bookings', bookingRoutes);
 apiRouter.use('/audit', auditRoutes);
 apiRouter.use('/master', masterRoutes);
 apiRouter.use('/uploads', uploadRoutes);
+apiRouter.use('/support', supportRoutes);
+apiRouter.use('/reviews', reviewRoutes);
+apiRouter.use('/notifications', notificationRoutes);
 
 app.use('/api', apiLimiter, apiRouter);
 app.use('/api/v1', apiLimiter, apiRouter);
@@ -204,6 +210,29 @@ app.use(errorHandler);
 // ── Boot & Graceful Shutdown ──
 export async function startServer() {
   await prisma.$connect();
+
+  // Idempotent demo-data migration: point seeded demo businesses (owner emails on
+  // the @bookit.com / @timetrack.com demo domains) at the canonical public domain.
+  // Real registered businesses are untouched. Safe to run on every boot/deploy.
+  try {
+    await prisma.provider.updateMany({
+      where: {
+        AND: [
+          { OR: [{ website: '' }, { website: null }] },
+          {
+            OR: [
+              { ownerEmail: { endsWith: '@bookit.com' } },
+              { ownerEmail: { endsWith: '@timetrack.com' } },
+            ],
+          },
+        ],
+      },
+      data: { website: 'https://book-it.tech' },
+    });
+  } catch (err) {
+    logger.warn({ err }, '[server] demo website migration skipped');
+  }
+
   startCron();
 
   server.listen(PORT, () => {

@@ -14,6 +14,11 @@ import type {
   SlotRecord,
   BookingRecord,
   AuditLogRecord,
+  ReviewRecord,
+  NotificationRecord,
+  SupportTicketRecord,
+  BookingReport,
+  MasterUserItem,
   SessionErrorCode,
 } from '../../contracts';
 
@@ -25,6 +30,11 @@ export type {
   SlotRecord,
   BookingRecord,
   AuditLogRecord,
+  ReviewRecord,
+  NotificationRecord,
+  SupportTicketRecord,
+  BookingReport,
+  MasterUserItem,
   SessionErrorCode,
 };
 
@@ -116,8 +126,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       if (!isCredentialCheck) {
         notifySessionError('UNAUTHENTICATED', errorMsg);
       }
-    } else if (res.status === 403 && code === 'COMPANY_SUSPENDED') {
-      notifySessionError('COMPANY_SUSPENDED', errorMsg);
+    } else if (res.status === 403 && (code === 'COMPANY_SUSPENDED' || code === 'USER_BLOCKED')) {
+      notifySessionError(code, errorMsg);
     }
 
     throw new ApiError(
@@ -129,6 +139,20 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   return res.json() as Promise<T>;
+}
+
+async function requestBlob(path: string): Promise<Blob> {
+  const authHeaders: Record<string, string> = bearerToken
+    ? { Authorization: `Bearer ${bearerToken}` }
+    : {};
+  const res = await fetch(`${API_BASE_URL}/api${path}`, {
+    credentials: 'include',
+    headers: authHeaders,
+  });
+  if (!res.ok) {
+    throw new ApiError(`Export failed (${res.status})`, res.status);
+  }
+  return res.blob();
 }
 
 // ── Auth API ──
@@ -349,6 +373,8 @@ export const bookingsApi = {
     tab?: string;
     status?: string;
     date?: string;
+    date_gte?: string;
+    date_lte?: string;
     limit?: number;
   }) => {
     const qs = new URLSearchParams();
@@ -357,6 +383,8 @@ export const bookingsApi = {
     if (params?.tab) qs.set('tab', params.tab);
     if (params?.status) qs.set('status', params.status);
     if (params?.date) qs.set('date', params.date);
+    if (params?.date_gte) qs.set('date_gte', params.date_gte);
+    if (params?.date_lte) qs.set('date_lte', params.date_lte);
     if (params?.limit) qs.set('limit', String(params.limit));
     const q = qs.toString();
     return request<{ items: BookingRecord[] }>(`/bookings${q ? `?${q}` : ''}`);
@@ -366,6 +394,53 @@ export const bookingsApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  bulkCreate: (data: {
+    provider_id: string;
+    series_id?: string;
+    items: Array<{
+      service_id?: string | null;
+      service_name: string;
+      professional_id?: string | null;
+      professional_name?: string | null;
+      customer_name: string;
+      customer_email?: string;
+      customer_phone?: string;
+      date: string;
+      start_time: string;
+      end_time: string;
+      price?: number | null;
+      notes?: string;
+      status?: 'pending' | 'confirmed';
+    }>;
+  }) =>
+    request<{
+      series_id: string;
+      created: BookingRecord[];
+      skipped: Array<{ date: string; start_time: string; reason: string }>;
+      createdCount: number;
+      skippedCount: number;
+    }>('/bookings/bulk', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  report: (params: { provider_id: string; from?: string; to?: string }) => {
+    const qs = new URLSearchParams({ provider_id: params.provider_id });
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    return request<BookingReport>(`/bookings/report?${qs.toString()}`);
+  },
+  exportCsv: (params: {
+    provider_id: string;
+    from?: string;
+    to?: string;
+    section?: 'bookings' | 'clients';
+  }) => {
+    const qs = new URLSearchParams({ provider_id: params.provider_id });
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    if (params.section) qs.set('section', params.section);
+    return requestBlob(`/bookings/report/export?${qs.toString()}`);
+  },
   update: (id: string, data: Partial<BookingRecord>) =>
     request<BookingRecord>(`/bookings/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -508,6 +583,96 @@ export const masterApi = {
     if (res.token) setAuthBearerToken(res.token);
     return res;
   },
+  listUsers: (params?: { search?: string; role?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.role) qs.set('role', params.role);
+    const q = qs.toString();
+    return request<{ items: MasterUserItem[] }>(`/master/users${q ? `?${q}` : ''}`);
+  },
+  blockUser: (id: string, isBlocked: boolean, reason?: string) =>
+    request<{ success: boolean; isBlocked: boolean; message: string }>(
+      `/master/users/${encodeURIComponent(id)}/block`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ isBlocked, reason }),
+      },
+    ),
+  deleteUser: (id: string) =>
+    request<{ success: boolean; message: string }>(`/master/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  listTickets: (status?: 'open' | 'resolved') => {
+    const q = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<{ items: SupportTicketRecord[] }>(`/master/tickets${q}`);
+  },
+  resolveTicket: (id: string, status: 'open' | 'resolved' = 'resolved') =>
+    request<{ success: boolean; status: string; message: string }>(
+      `/master/tickets/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    ),
+};
+
+// ── Support, Reviews & Notifications APIs ──
+export const supportApi = {
+  createTicket: (data: {
+    type?: 'booking' | 'business' | 'business_application' | 'privacy' | 'safety' | 'report_user';
+    name?: string;
+    email: string;
+    message: string;
+    provider_id?: string;
+    target_user_id?: string;
+    booking_id?: string;
+  }) =>
+    request<{ success: boolean; ticketId: string; message: string }>('/support/tickets', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};
+
+export const reviewsApi = {
+  list: (providerId: string) =>
+    request<{ items: ReviewRecord[]; count: number; average: number }>(
+      `/reviews?provider_id=${encodeURIComponent(providerId)}`,
+    ),
+  mine: () => request<{ items: ReviewRecord[] }>('/reviews/mine'),
+  create: (data: { provider_id: string; booking_id: string; rating: number; comment?: string }) =>
+    request<ReviewRecord>('/reviews', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  reply: (id: string, reply: string) =>
+    request<ReviewRecord>(`/reviews/${encodeURIComponent(id)}/reply`, {
+      method: 'PATCH',
+      body: JSON.stringify({ reply }),
+    }),
+  setStatus: (id: string, status: 'published' | 'hidden') =>
+    request<ReviewRecord>(`/reviews/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+};
+
+export const notificationsApi = {
+  list: () => request<{ items: NotificationRecord[]; unreadCount: number }>('/notifications'),
+  markRead: (data: { ids?: string[]; all?: boolean }) =>
+    request<{ success: boolean }>('/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  registerPushToken: (token: string, platform: 'ios' | 'android' | 'web' | 'unknown' = 'unknown') =>
+    request<{ success: boolean }>('/notifications/push-tokens', {
+      method: 'POST',
+      body: JSON.stringify({ token, platform }),
+    }),
+  deletePushToken: (token: string) =>
+    request<{ success: boolean }>('/notifications/push-tokens', {
+      method: 'DELETE',
+      body: JSON.stringify({ token }),
+    }),
 };
 
 // ── File Upload Helper ──

@@ -205,7 +205,14 @@ export const STATUS_BADGE_CLASSES: Record<BookingStatus | string, string> = {
   confirmed: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
   completed: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
   cancelled: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800',
+  no_show: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/50 dark:text-orange-300 dark:border-orange-800',
 };
+
+export function formatStatusLabel(status?: BookingStatus | string | null): string {
+  if (!status) return '';
+  if (status === 'no_show') return 'no show';
+  return String(status).replace(/_/g, ' ');
+}
 
 export function relativeTimeNotice(dateStr?: string | null, startTime?: string | null): string | null {
   if (!dateStr || !startTime) return null;

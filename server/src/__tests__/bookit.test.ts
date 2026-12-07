@@ -9,7 +9,7 @@ import { describe, it, expect } from 'vitest';
 import { isMasterAuthorized } from '../masterAuth.js';
 import { redactIp, computeChanges } from '../audit.js';
 import { withPoolConfig } from '../prisma.js';
-import { canAccessTenantRow, canMutateBooking } from '../tenantPolicy.js';
+import { canAccessTenantRow, canMutateBooking, isBusinessStaff } from '../tenantPolicy.js';
 import {
   isValidTimeWindow,
   timesOverlap,
@@ -98,6 +98,11 @@ describe('BookIt! Core Infrastructure & Domain', () => {
 
     expect(p.id).toBe('prov_1');
     expect(p.template_id).toBe('Healthcare');
+    expect(p.require_booking_approval).toBe(false);
+    expect(p.auto_complete_bookings).toBe(true);
+    expect(p.reminder_minutes_before).toBe(1440);
+    expect(p.booking_policy).toBe('');
+    expect(p.cancellation_policy).toBe('');
     expect(p.working_hours).toHaveLength(7);
     expect(p.working_hours).toEqual(DEFAULT_WORKING_HOURS);
     expect(ALL_CATEGORY_TEMPLATES).toHaveLength(13);
@@ -177,6 +182,16 @@ describe('BookIt! Core Infrastructure & Domain', () => {
     expect(canAccessTenantRow({ role: 'admin', providerId: 'prov_1' }, 'prov_2')).toBe(false);
     expect(canAccessTenantRow({ role: 'customer', providerId: null }, 'prov_1')).toBe(false);
     expect(canAccessTenantRow({ role: 'admin', providerId: 'prov_1' }, null)).toBe(false);
+
+    expect(isBusinessStaff(null)).toBe(false);
+    expect(isBusinessStaff({ role: 'customer', providerId: null })).toBe(false);
+    expect(isBusinessStaff({ role: 'master', providerId: null })).toBe(false);
+    expect(
+      isBusinessStaff({ role: 'admin', originalRole: 'master', providerId: 'prov_1' }),
+    ).toBe(false);
+    expect(isBusinessStaff({ role: 'admin', providerId: 'prov_1' })).toBe(true);
+    expect(isBusinessStaff({ role: 'manager', providerId: 'prov_1' })).toBe(true);
+    expect(isBusinessStaff({ role: 'employee', providerId: 'prov_1' })).toBe(true);
   });
 
   it('enforces booking mutation rules: customers may only cancel their own bookings', async () => {

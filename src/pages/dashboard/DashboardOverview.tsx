@@ -34,6 +34,7 @@ import DashboardSubNav from '../../components/dashboard/DashboardSubNav';
 import BusinessForm from '../../components/dashboard/BusinessForm';
 import CategoryWorkspaceBoard from '../../components/dashboard/CategoryWorkspaceBoard';
 import ManualBookingModal from '../../components/dashboard/ManualBookingModal';
+import ShareBusinessCard from '../../components/dashboard/ShareBusinessCard';
 import { Button, Skeleton, Spinner } from '../../components/ui';
 import { getCategoryMeta, resolveCategoryTemplate, formatZAR } from '../../lib/utils';
 
@@ -228,6 +229,41 @@ export default function DashboardOverview() {
       );
     }
 
+    if (!isMasterOperator) {
+      return (
+        <div className="mx-auto w-full max-w-2xl px-4 py-10 sm:px-5 sm:py-16">
+          <div className="rounded-3xl border border-border bg-card p-6 sm:p-8">
+            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-primary">
+              For businesses · Verified onboarding
+            </p>
+            <h1 className="mt-3 font-display text-2xl text-foreground sm:text-3xl">
+              Want to list your business on BookIt!?
+            </h1>
+            <p className="mt-3 text-sm leading-relaxed text-muted-foreground sm:text-base">
+              To ensure only verified, approved South African businesses appear on BookIt!, new
+              business profiles are onboarded directly by our team. Send us a quick message with
+              your business details and we’ll set up your workspace.
+            </p>
+            <div className="mt-6 flex flex-wrap gap-3">
+              <Button
+                className="rounded-full"
+                onClick={() => navigate('/support?topic=business')}
+              >
+                Contact us to register your business <ArrowRight className="ml-1.5 h-4 w-4" />
+              </Button>
+              <Button
+                variant="outline"
+                className="rounded-full"
+                onClick={() => navigate('/')}
+              >
+                Back to Browse
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-5 sm:py-12">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -316,6 +352,7 @@ export default function DashboardOverview() {
               provider={provider}
               onCreated={() => void loadStats()}
             />
+            <ShareBusinessCard provider={provider} compact />
             <Button
               variant="outline"
               className="flex-1 rounded-full sm:flex-none"

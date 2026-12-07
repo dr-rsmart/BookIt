@@ -39,6 +39,7 @@ enum BookingStatus {
   confirmed
   completed
   cancelled
+  no_show
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -57,44 +58,54 @@ model User {
   providerId          String?
   resetTokenHash      String?
   resetTokenExpiresAt DateTime?
+  isBlocked           Boolean   @default(false)
+  blockedReason       String?   @default("")
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
-  provider       Provider?  @relation("ProviderUsers", fields: [providerId], references: [id], onDelete: SetNull)
-  ownedProviders Provider[] @relation("ProviderOwner")
-  bookings       Booking[]  @relation("CustomerBookings")
+  provider       Provider?      @relation("ProviderUsers", fields: [providerId], references: [id], onDelete: SetNull)
+  ownedProviders Provider[]     @relation("ProviderOwner")
+  bookings       Booking[]      @relation("CustomerBookings")
+  reviews        Review[]
+  notifications  Notification[]
+  pushTokens     PushToken[]
 
   @@index([providerId])
   @@index([role])
 }
 
 model Provider {
-  id                 String         @id @default(cuid())
-  name               String
-  category           String         @default("Salon")
-  templateId         String?        @default("")
-  tagline            String?        @default("")
-  about              String?        @default("")
-  phone              String?        @default("")
-  email              String?        @default("")
-  website            String?        @default("")
-  street             String?        @default("")
-  city               String?        @default("")
-  postcode           String?        @default("")
-  country            String         @default("South Africa")
-  coverImage         String?        @default("")
-  workingHours       Json           @default("[]")
-  ownerEmail         String
-  ownerUserId        String?
-  status             ProviderStatus @default(published)
-  isActive           Boolean        @default(true)
-  billingTier        String         @default("standard")
-  vatNumber          String?        @default("")
-  registrationNumber String?        @default("")
-  primaryContactName String?        @default("")
-  slotCutoffMinutes  Int            @default(15)
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
+  id                     String         @id @default(cuid())
+  name                   String
+  category               String         @default("Salon")
+  templateId             String?        @default("")
+  tagline                String?        @default("")
+  about                  String?        @default("")
+  phone                  String?        @default("")
+  email                  String?        @default("")
+  website                String?        @default("")
+  street                 String?        @default("")
+  city                   String?        @default("")
+  postcode               String?        @default("")
+  country                String         @default("South Africa")
+  coverImage             String?        @default("")
+  workingHours           Json           @default("[]")
+  ownerEmail             String
+  ownerUserId            String?
+  status                 ProviderStatus @default(published)
+  isActive               Boolean        @default(true)
+  billingTier            String         @default("standard")
+  vatNumber              String?        @default("")
+  registrationNumber     String?        @default("")
+  primaryContactName     String?        @default("")
+  slotCutoffMinutes      Int            @default(15)
+  requireBookingApproval Boolean        @default(false)
+  autoCompleteBookings   Boolean        @default(true)
+  reminderMinutesBefore  Int            @default(1440)
+  bookingPolicy          String?        @default("")
+  cancellationPolicy     String?        @default("")
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
 
   owner         User?          @relation("ProviderOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
   users         User[]         @relation("ProviderUsers")
@@ -103,6 +114,7 @@ model Provider {
   slots         Slot[]
   bookings      Booking[]
   auditLogs     AuditLog[]
+  reviews       Review[]
 
   @@index([status, isActive])
   @@index([category, status])
@@ -263,4 +275,82 @@ model RetentionPolicy {
   lastRunAt     DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
+}
+
+// ─────────────────────────────────────────────────────────────
+// Support, Reviews & Notifications
+// ─────────────────────────────────────────────────────────────
+
+model SupportTicket {
+  id           String    @id @default(cuid())
+  type         String    @default("booking")
+  name         String    @default("")
+  email        String
+  message      String
+  providerId   String?
+  targetUserId String?
+  bookingId    String?
+  status       String    @default("open")
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  resolvedAt   DateTime?
+
+  @@index([status, createdAt])
+  @@index([type])
+  @@index([providerId])
+}
+
+model Review {
+  id           String    @id @default(cuid())
+  providerId   String
+  bookingId    String    @unique
+  customerId   String
+  customerName String
+  rating       Int
+  comment      String?   @default("")
+  reply        String?   @default("")
+  repliedAt    DateTime?
+  status       String    @default("published")
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  customer User     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, status, createdAt])
+  @@index([customerId])
+}
+
+model Notification {
+  id          String    @id @default(cuid())
+  userId      String?
+  providerId  String?
+  email       String?
+  type        String
+  title       String
+  body        String    @default("")
+  data        Json?     @default("{}")
+  readAt      DateTime?
+  emailSentAt DateTime?
+  pushSentAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@index([providerId, createdAt])
+}
+
+model PushToken {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  platform  String   @default("unknown")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }

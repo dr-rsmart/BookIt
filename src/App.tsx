@@ -30,6 +30,8 @@ import DashboardAvailability from './pages/dashboard/DashboardAvailability';
 import DashboardServices from './pages/dashboard/DashboardServices';
 import DashboardTeam from './pages/dashboard/DashboardTeam';
 import DashboardProfile from './pages/dashboard/DashboardProfile';
+import DashboardCalendar from './pages/dashboard/DashboardCalendar';
+import DashboardReports from './pages/dashboard/DashboardReports';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import ForgotPassword from './pages/ForgotPassword';
@@ -135,6 +137,22 @@ export default function App() {
                 element={
                   <RequireAuth>
                     <DashboardBookings />
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/dashboard/calendar"
+                element={
+                  <RequireAuth>
+                    <DashboardCalendar />
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/dashboard/reports"
+                element={
+                  <RequireAuth>
+                    <DashboardReports />
                   </RequireAuth>
                 }
               />

@@ -8,7 +8,7 @@
  */
 
 import { useState, useEffect, useMemo, useCallback, type ReactNode } from 'react';
-import { Link, useParams, useSearchParams, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Check, LogIn, Loader2, HeartPulse, Banknote } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -188,7 +188,11 @@ export default function BookAppointment() {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user, isAuthenticated, navigateToLogin } = useAuth();
+  const { user, isAuthenticated, isBusinessUser, navigateToLogin } = useAuth();
+
+  if (isBusinessUser) {
+    return <Navigate to="/dashboard" replace />;
+  }
 
   const [provider, setProvider] = useState<ProviderRecord | null>(null);
   const [services, setServices] = useState<ServiceRecord[]>([]);
@@ -378,11 +382,19 @@ export default function BookAppointment() {
         <div className="rounded-3xl border border-primary/25 bg-card p-6 text-center sm:p-8">
           <BookItIcon className="mx-auto h-16 w-16" />
           <h1 className="mt-5 font-display text-2xl text-foreground sm:text-3xl">
-            You’re booked in
+            {confirmedBooking.status === 'pending'
+              ? 'Booking request sent'
+              : 'You’re booked in'}
           </h1>
           <p className="mt-2 text-muted-foreground">
             {confirmedBooking.service_name} at {confirmedBooking.provider_name}
           </p>
+          {confirmedBooking.status === 'pending' && (
+            <p className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+              This business manually confirms bookings. You’ll receive a notification as soon as
+              your appointment is approved.
+            </p>
+          )}
 
           {confirmedBadges.length > 0 && (
             <div className="mt-4 flex flex-wrap justify-center gap-1.5">
@@ -628,6 +640,23 @@ export default function BookAppointment() {
                   app.
                 </span>
               </p>
+              {provider.require_booking_approval && (
+                <p className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+                  Note: {provider.name} reviews and confirms booking requests manually. You will be
+                  notified once approved.
+                </p>
+              )}
+              {(provider.booking_policy || provider.cancellation_policy) && (
+                <div className="mt-2.5 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+                  {provider.booking_policy && <p>{provider.booking_policy}</p>}
+                  {provider.cancellation_policy && (
+                    <p className="mt-1">
+                      <strong className="text-foreground">Cancellation policy: </strong>
+                      {provider.cancellation_policy}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Category-Specific Intake & Optional Add-ons */}

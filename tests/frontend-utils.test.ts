@@ -18,6 +18,8 @@ import {
   formatDateHuman,
   formatDuration,
   formatZAR,
+  STATUS_BADGE_CLASSES,
+  formatStatusLabel,
   isSlotExpiredByCutoff,
 } from '../src/lib/utils';
 
@@ -132,5 +134,11 @@ describe('BookIt! Frontend Utilities & Formatters', () => {
     expect(
       isSlotExpiredByCutoff('2026-11-21', '09:30', 15, new Date(2026, 10, 20, 18, 0, 0)),
     ).toBe(false);
+  });
+
+  it('formats booking status labels and badge styles including no_show', () => {
+    expect(formatStatusLabel('no_show')).toBe('no show');
+    expect(formatStatusLabel('confirmed')).toBe('confirmed');
+    expect(STATUS_BADGE_CLASSES.no_show).toContain('orange');
   });
 });

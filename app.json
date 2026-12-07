@@ -18,6 +18,12 @@
       "icon": "./store-assets/graphics/app-icon-1024x1024.png",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
+        "UISupportedInterfaceOrientations~ipad": [
+          "UIInterfaceOrientationPortrait",
+          "UIInterfaceOrientationPortraitUpsideDown",
+          "UIInterfaceOrientationLandscapeLeft",
+          "UIInterfaceOrientationLandscapeRight"
+        ],
         "NSCameraUsageDescription": "BookIt! uses the camera only if you choose to take a profile photo for your business or practitioner listing.",
         "NSPhotoLibraryUsageDescription": "BookIt! accesses your photo library only when you choose to upload a cover image for your business profile or an avatar for a team member.",
         "NSCalendarsUsageDescription": "BookIt! adds your confirmed appointments and reminders to your calendar when requested.",
@@ -145,11 +151,11 @@
       "eas": {
         "projectId": "3c2b9e9f-1a2e-4de6-a239-91ad855d920d"
       },
-      "apiUrl": "https://bookit-production-236d981c.up.railway.app",
-      "privacyPolicyUrl": "https://bookit-production-236d981c.up.railway.app/privacy",
-      "termsOfServiceUrl": "https://bookit-production-236d981c.up.railway.app/terms",
-      "supportUrl": "https://bookit-production-236d981c.up.railway.app/support",
-      "accountDeletionUrl": "https://bookit-production-236d981c.up.railway.app/privacy#delete-account"
+      "apiUrl": "https://book-it.tech",
+      "privacyPolicyUrl": "https://book-it.tech/privacy",
+      "termsOfServiceUrl": "https://book-it.tech/terms",
+      "supportUrl": "https://book-it.tech/support",
+      "accountDeletionUrl": "https://book-it.tech/privacy#delete-account"
     }
   }
 }

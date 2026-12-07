@@ -54,6 +54,7 @@ const userStateCache = new Map<
     role: Role;
     providerId: string | null;
     providerActive: boolean;
+    isBlocked: boolean;
     expiresAt: number;
   }
 >();
@@ -105,6 +106,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       role: dbUser.role,
       providerId: dbUser.providerId,
       providerActive: dbUser.provider ? dbUser.provider.isActive : true,
+      isBlocked: Boolean(dbUser.isBlocked),
       expiresAt: Date.now() + CACHE_TTL_MS,
     };
     userStateCache.set(decoded.id, cached);
@@ -117,6 +119,16 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     decoded.pwdEpoch !== cached.pwdEpoch
   ) {
     unauthorized(res, 'Session expired due to password change. Please log in again.');
+    return;
+  }
+
+  if (!isImpersonated && cached.role !== 'master' && cached.isBlocked) {
+    sendError(
+      res,
+      403,
+      'Your account has been blocked due to a policy violation. Please contact support.',
+      { code: 'USER_BLOCKED' },
+    );
     return;
   }
 

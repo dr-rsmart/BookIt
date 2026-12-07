@@ -113,11 +113,12 @@ export type ProviderStatus = 'published' | 'draft';
 
 export type SlotStatus = 'open' | 'booked' | 'blocked';
 
-export type BookingStatus = 'pending' | 'confirmed' | 'completed' | 'cancelled';
+export type BookingStatus = 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show';
 
 export type SessionErrorCode =
   | 'UNAUTHENTICATED'
   | 'COMPANY_SUSPENDED'
+  | 'USER_BLOCKED'
   | 'EMPLOYEE_TERMINATED'
   | 'ROLE_REVOKED';
 
@@ -184,6 +185,11 @@ export interface ProviderRecord {
   registrationNumber?: string;
   primaryContactName?: string;
   slot_cutoff_minutes?: number;
+  require_booking_approval?: boolean;
+  auto_complete_bookings?: boolean;
+  reminder_minutes_before?: number;
+  booking_policy?: string;
+  cancellation_policy?: string;
   created_date: string;
   updated_date: string;
 }
@@ -271,4 +277,101 @@ export interface AuditLogRecord {
   ipAddress: string | null;
   providerId: string | null;
   timestamp: string;
+}
+
+export interface ReviewRecord {
+  id: string;
+  provider_id: string;
+  booking_id: string;
+  customer_id: string;
+  customer_name: string;
+  rating: number;
+  comment: string;
+  reply: string;
+  replied_at: string | null;
+  status: 'published' | 'hidden' | string;
+  created_date: string;
+  updated_date: string;
+}
+
+export interface NotificationRecord {
+  id: string;
+  user_id: string | null;
+  provider_id: string | null;
+  type: string;
+  title: string;
+  body: string;
+  data: Record<string, unknown>;
+  read_at: string | null;
+  created_date: string;
+}
+
+export interface SupportTicketRecord {
+  id: string;
+  type: string;
+  name: string;
+  email: string;
+  message: string;
+  provider_id: string | null;
+  target_user_id: string | null;
+  booking_id: string | null;
+  status: 'open' | 'resolved' | string;
+  created_date: string;
+  resolved_at: string | null;
+}
+
+export interface BookingReportClient {
+  key: string;
+  name: string;
+  email: string;
+  phone: string;
+  visits: number;
+  completed: number;
+  cancelled: number;
+  no_show: number;
+  revenue: number;
+  firstVisit: string;
+  lastVisit: string;
+}
+
+export interface BookingReport {
+  from: string;
+  to: string;
+  totals: {
+    total: number;
+    pending: number;
+    confirmed: number;
+    completed: number;
+    cancelled: number;
+    no_show: number;
+    revenue: number;
+    noShowRate: number;
+    cancellationRate: number;
+  };
+  uniqueClients: number;
+  repeatClientCount: number;
+  byDay: Array<{
+    date: string;
+    count: number;
+    completed: number;
+    cancelled: number;
+    no_show: number;
+    revenue: number;
+  }>;
+  byHour: Array<{ hour: number; label: string; count: number }>;
+  clients: BookingReportClient[];
+}
+
+export interface MasterUserItem {
+  id: string;
+  email: string;
+  fullName: string;
+  phone: string;
+  role: Role;
+  providerId: string | null;
+  providerName: string | null;
+  isBlocked: boolean;
+  blockedReason: string;
+  bookingCount: number;
+  createdAt: string;
 }

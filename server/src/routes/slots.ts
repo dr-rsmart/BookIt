@@ -13,7 +13,7 @@ import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { serializeSlot } from '../serializers.js';
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
 import { broadcastEvent } from '../sse.js';
-import { canManageProvider } from '../tenantPolicy.js';
+import { canManageProvider, isBusinessStaff } from '../tenantPolicy.js';
 import {
   filterNonOverlappingSlots,
   isValidTimeWindow,
@@ -39,8 +39,21 @@ router.get('/', optionalAuth, async (req, res) => {
     const status = req.query.status as string | undefined;
     const meta = parsePagination(req, { defaultLimit: 300, maxLimit: 1000 });
 
+    if (isBusinessStaff(req.authUser)) {
+      if (providerId && providerId !== req.authUser!.providerId) {
+        return accessDenied(
+          res,
+          'Business accounts cannot view availability slots of other businesses.',
+        );
+      }
+    }
+
     const where: Prisma.SlotWhereInput = {};
-    if (providerId) where.providerId = providerId;
+    if (isBusinessStaff(req.authUser)) {
+      where.providerId = req.authUser!.providerId!;
+    } else if (providerId) {
+      where.providerId = providerId;
+    }
     if (professionalId) where.professionalId = professionalId;
     if (serviceId) where.serviceId = serviceId;
     if (date) {
