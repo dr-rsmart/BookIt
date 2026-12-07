@@ -39,27 +39,30 @@ test.describe('BookIt! End-to-End Suite', () => {
   }) => {
     await page.goto('/');
 
-    // Click on the first available business card
-    const firstBusiness = page.locator('a[href^="/providers/"]').first();
-    await expect(firstBusiness).toBeVisible();
-    await firstBusiness.click();
+    // Pin to the Healthcare clinic so assertions match its category template
+    // (directory order varies with tenant data).
+    const sandtonCard = page.locator('a[href^="/providers/"]', {
+      hasText: 'Sandton Medical & Family Clinic',
+    });
+    await expect(sandtonCard.first()).toBeVisible();
+    await sandtonCard.first().click();
 
     // Verify Provider Detail page loaded
     await expect(page.locator('h1')).toBeVisible();
-    await expect(page.locator('text=Services & rates')).toBeVisible();
+    await expect(page.locator('text=Consultations & rates')).toBeVisible();
     await expect(page.locator('text=Working hours')).toBeVisible();
     await expect(page.locator('text=Visit us')).toBeVisible();
 
     // Verify book an appointment button is present
-    const bookBtn = page.getByRole('button', { name: /Book an appointment/i });
+    const bookBtn = page.getByRole('button', { name: /Book a consultation/i });
     await expect(bookBtn).toBeVisible();
 
     // Click to enter 4-step booking wizard
     await bookBtn.click();
     await page.waitForURL(/\/book/);
-    await expect(page.locator('h1')).toContainText(/Book an appointment/i);
-    await expect(page.locator('text=Service')).toBeVisible();
-    await expect(page.locator('text=Professional')).toBeVisible();
+    await expect(page.locator('h1')).toContainText(/Book a consultation/i);
+    await expect(page.locator('text=Consultation').first()).toBeVisible();
+    await expect(page.locator('text=Practitioner').first()).toBeVisible();
   });
 
   test('3. Authentication Flow: signs in as business owner and accesses dashboard KPIs', async ({
@@ -156,9 +159,11 @@ test.describe('BookIt! End-to-End Suite', () => {
     const fontSize = await searchInput.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
     expect(fontSize).toBeGreaterThanOrEqual(16);
 
-    // Navigate to Provider Detail on mobile
-    const firstBusiness = page.locator('a[href^="/providers/"]').first();
-    await firstBusiness.click();
+    // Navigate to the Healthcare clinic on mobile (template-stable assertions)
+    const sandtonCard = page.locator('a[href^="/providers/"]', {
+      hasText: 'Sandton Medical & Family Clinic',
+    });
+    await sandtonCard.first().click();
     await expect(page.locator('h1')).toBeVisible();
     await expect(page.getByRole('button', { name: /Book now/i })).toBeVisible();
     await checkNoHorizontalOverflow();
@@ -166,7 +171,7 @@ test.describe('BookIt! End-to-End Suite', () => {
     // Navigate to Booking Wizard on mobile
     await page.getByRole('button', { name: /Book now/i }).click();
     await page.waitForURL(/\/book/);
-    await expect(page.locator('h1')).toContainText(/Book an appointment/i);
+    await expect(page.locator('h1')).toContainText(/Book a consultation/i);
     await checkNoHorizontalOverflow();
 
     // Sign in and verify Dashboard pages on mobile

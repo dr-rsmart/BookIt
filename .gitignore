@@ -35,4 +35,4 @@ play-console-*.png
 *.status
 asc-review-message.txt
 private_keys/
-
+*.mobileprovision
