@@ -31,8 +31,7 @@
       },
       "ios": {
         "autoIncrement": true,
-        "image": "macos-sequoia-15.6-xcode-26.2",
-        "provisioningProfilePath": "./bookit-appstore-push.mobileprovision"
+        "image": "macos-sequoia-15.6-xcode-26.2"
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://book-it.tech"
