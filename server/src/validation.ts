@@ -185,6 +185,18 @@ export const pushTokenSchema = z.object({
   platform: z.enum(['ios', 'android', 'web', 'unknown']).optional().default('unknown'),
 });
 
+export const webPushSubscribeSchema = z.object({
+  endpoint: z.string().url().max(2000),
+  keys: z.object({
+    p256dh: z.string().min(10).max(500),
+    auth: z.string().min(5).max(500),
+  }),
+});
+
+export const webPushUnsubscribeSchema = z.object({
+  endpoint: z.string().url().max(2000),
+});
+
 export const blockUserSchema = z.object({
   isBlocked: z.boolean(),
   reason: z.string().max(500).optional().default(''),

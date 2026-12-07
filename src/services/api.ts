@@ -673,6 +673,18 @@ export const notificationsApi = {
       method: 'DELETE',
       body: JSON.stringify({ token }),
     }),
+  webPushPublicKey: () =>
+    request<{ publicKey: string | null }>('/notifications/web-push/public-key'),
+  subscribeWebPush: (data: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
+    request<{ success: boolean }>('/notifications/web-push', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  unsubscribeWebPush: (endpoint: string) =>
+    request<{ success: boolean }>('/notifications/web-push', {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint }),
+    }),
 };
 
 // ── File Upload Helper ──

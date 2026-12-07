@@ -69,6 +69,7 @@ model User {
   reviews        Review[]
   notifications  Notification[]
   pushTokens     PushToken[]
+  webPushSubscriptions WebPushSubscription[]
 
   @@index([providerId])
   @@index([role])
@@ -347,10 +348,32 @@ model PushToken {
   userId    String
   token     String   @unique
   platform  String   @default("unknown")
+  isActive  Boolean  @default(true)
+  lastSeenAt DateTime @default(now())
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
+  @@index([userId, isActive])
+}
+
+// Browser Web Push (VAPID) subscriptions — TimeTrack parity. One row per browser endpoint.
+model WebPushSubscription {
+  id         String   @id @default(cuid())
+  endpoint   String   @unique
+  p256dh     String
+  auth       String
+  userId     String
+  email      String?
+  providerId String?
+  userAgent  String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+  @@index([providerId, isActive])
 }

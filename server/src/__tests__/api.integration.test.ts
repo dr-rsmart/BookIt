@@ -175,8 +175,8 @@ describe('BookIt! API Integration', () => {
     expect(createRes.status).toBe(403);
   });
 
-  it('authenticates both new Platform Master accounts (ricardo@smartpatel.tech & raees@smartpatel.tech)', async () => {
-    for (const email of ['ricardo@smartpatel.tech', 'raees@smartpatel.tech']) {
+  it('authenticates all Platform Master operator accounts (ricardo, raees & hassen @smartpatel.tech)', async () => {
+    for (const email of ['ricardo@smartpatel.tech', 'raees@smartpatel.tech', 'hassen@smartpatel.tech']) {
       const res = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -789,5 +789,66 @@ describe('BookIt! API Integration', () => {
     });
     await prisma.supportTicket.deleteMany({ where: { id: ticketBody.ticketId } });
     expect(custUser.id).toBeTruthy();
+  });
+
+  it('manages browser Web Push subscriptions per user (TimeTrack parity)', async () => {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'sipho@bookit.com', password: 'Password123' }),
+    });
+    const { token } = (await loginRes.json()) as any;
+
+    const unauthKey = await fetch(`${baseUrl}/api/notifications/web-push/public-key`);
+    expect(unauthKey.status).toBe(401);
+
+    const keyRes = await fetch(`${baseUrl}/api/notifications/web-push/public-key`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(keyRes.status).toBe(200);
+    const { publicKey } = (await keyRes.json()) as any;
+    expect(publicKey === null || typeof publicKey === 'string').toBe(true);
+
+    const endpoint = `https://push.example.com/sub/bookit-test-${Date.now()}`;
+    const subscribe = (auth: string, bearer: string) =>
+      fetch(`${baseUrl}/api/notifications/web-push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` },
+        body: JSON.stringify({
+          endpoint,
+          keys: { p256dh: 'BPtestp256dhkeyvalue0123456789abcdef', auth },
+        }),
+      });
+
+    const subRes = await subscribe('testauthsecret', token);
+    expect(subRes.status).toBe(200);
+    const upsertRes = await subscribe('rotatedauthsecret', token);
+    expect(upsertRes.status).toBe(200);
+    const row = await prisma.webPushSubscription.findUnique({ where: { endpoint } });
+    expect(row?.auth).toBe('rotatedauthsecret');
+    expect(row?.isActive).toBe(true);
+
+    // Another user's sign-out must never remove this subscription (scoped delete).
+    const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@bookit.com', password: 'Password123' }),
+    });
+    const { token: adminToken } = (await adminLogin.json()) as any;
+    const otherDelete = await fetch(`${baseUrl}/api/notifications/web-push`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ endpoint }),
+    });
+    expect(otherDelete.status).toBe(200);
+    expect(await prisma.webPushSubscription.findUnique({ where: { endpoint } })).toBeTruthy();
+
+    const delRes = await fetch(`${baseUrl}/api/notifications/web-push`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ endpoint }),
+    });
+    expect(delRes.status).toBe(200);
+    expect(await prisma.webPushSubscription.findUnique({ where: { endpoint } })).toBeNull();
   });
 });

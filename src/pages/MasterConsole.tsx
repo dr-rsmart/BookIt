@@ -40,6 +40,14 @@ import {
 } from '../components/ui';
 import { BROWSE_CATEGORIES, resolveCategoryTemplate, formatZAR } from '../lib/utils';
 
+// Months since tenant onboarding — supports the 12-month billing rule
+// (businesses that have not converted to a paid plan after 12 months).
+function monthsSince(iso: string): number {
+  const start = new Date(iso);
+  const now = new Date();
+  return Math.max(0, Math.floor((now.getTime() - start.getTime()) / (30.44 * 24 * 60 * 60 * 1000)));
+}
+
 export default function MasterConsole() {
   const { refresh: refreshAuth } = useAuth();
   const navigate = useNavigate();
@@ -289,6 +297,17 @@ export default function MasterConsole() {
                 <p className="mt-1 text-xs text-muted-foreground">
                   {item.serviceCount} services · {item.professionalCount} professionals ·{' '}
                   {item.bookingCount} bookings · {item.slotCount} slots
+                </p>
+                <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                  Onboarded {item.createdAt.slice(0, 10)} · {monthsSince(item.createdAt)} months
+                  {monthsSince(item.createdAt) >= 12 && (
+                    <Badge
+                      variant="outline"
+                      className="border-amber-300 bg-amber-50 text-amber-700"
+                    >
+                      12m+ — billing due
+                    </Badge>
+                  )}
                 </p>
               </div>
 

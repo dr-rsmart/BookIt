@@ -6,6 +6,7 @@
  * real-time SSE connection badge, dark/light theme toggle, and governance nav.
  */
 
+import { useEffect } from 'react';
 import { Outlet, Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import {
   CalendarCheck,
@@ -48,6 +49,20 @@ export default function AppLayout() {
   const sseStatus = useSSEStatus();
 
   const isDemoSession = Boolean(user?.demoEmail);
+
+  // Native shell push-tap deep links (TimeTrack parity): the shell injects a
+  // 'bookit-native-navigate' CustomEvent with an allowlisted in-app path.
+  useEffect(() => {
+    const onNativeNavigate = (e: Event) => {
+      const path = (e as CustomEvent<{ path?: string }>).detail?.path;
+      if (typeof path !== 'string') return;
+      const root = path.split('?')[0];
+      if (!['/', '/my-bookings', '/dashboard', '/profile'].includes(root)) return;
+      navigate(path);
+    };
+    window.addEventListener('bookit-native-navigate', onNativeNavigate);
+    return () => window.removeEventListener('bookit-native-navigate', onNativeNavigate);
+  }, [navigate]);
 
   const handleStopImpersonation = async () => {
     try {

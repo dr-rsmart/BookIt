@@ -9,6 +9,8 @@
  *  - Exponential backoff auto-retry (2s -> 5s -> 10s -> 30s) on WebView load errors
  *  - Visible-first WebView rendering with a thin, non-interactive top progress bar
  *  - Native handling for external schemes (tel:, mailto:, maps.google.com)
+ *  - Expo push notification registration bridged into the WebView via the
+ *    bookit-push-token handshake consumed by the web NotificationBell
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -25,6 +27,10 @@ import {
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import NetInfo from '@react-native-community/netinfo';
+import * as Notifications from 'expo-notifications';
+import * as Device from 'expo-device';
+import Constants from 'expo-constants';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const DEFAULT_BOOKIT_URL = 'https://book-it.tech';
 const RAW_ENV_URL =
@@ -39,6 +45,188 @@ const BOOKIT_URL =
 
 const BACKOFF_DELAYS_MS = [2000, 5000, 10000, 30000];
 
+// Show appointment reminders even while the app is foregrounded.
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
+
+const EXPO_PROJECT_ID =
+  Constants.expoConfig?.extra?.eas?.projectId || Constants.easConfig?.projectId || undefined;
+
+async function registerForPushNotificationsAsync() {
+  try {
+    if (!Device.isDevice) return null; // push requires a physical device
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('default', {
+        name: 'BookIt! reminders',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 250, 250, 250],
+        sound: 'default',
+        lightColor: '#EE361C',
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      });
+    }
+    let { status } = await Notifications.getPermissionsAsync();
+    if (status !== 'granted') {
+      ({ status } = await Notifications.requestPermissionsAsync());
+    }
+    if (status !== 'granted') return null;
+    const { data } = await Notifications.getExpoPushTokenAsync(
+      EXPO_PROJECT_ID ? { projectId: EXPO_PROJECT_ID } : undefined,
+    );
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+// ── TimeTrack-parity push registration, bridge & deep links ──
+const TOKEN_KEY = 'bookit_auth_token';
+const PUSH_TOKEN_KEY = 'bookit_push_token';
+const PUSH_DIAGNOSTICS_KEY = 'bookit_push_diagnostics';
+const SESSION_EMAIL_KEY = 'bookit_session_email';
+
+const ALLOWED_NOTIFY_TYPES = new Set([
+  'booking_reminder',
+  'booking_approved',
+  'booking_cancelled',
+  'booking_pending',
+  'booking_confirmed',
+  'booking_new',
+  'booking_series_confirmed',
+  'booking_cancelled_by_customer',
+  'review_created',
+]);
+
+const NOTIFY_DEEP_LINK_ROOTS = new Set(['/', '/my-bookings', '/dashboard', '/profile']);
+
+function deepLinkForNotification(data) {
+  const type = data && typeof data.type === 'string' ? data.type : '';
+  if (
+    type === 'booking_reminder' ||
+    type === 'booking_approved' ||
+    type === 'booking_cancelled' ||
+    type === 'booking_pending' ||
+    type === 'booking_confirmed' ||
+    type === 'booking_series_confirmed'
+  )
+    return '/my-bookings';
+  if (type === 'booking_new' || type === 'booking_cancelled_by_customer' || type === 'review_created')
+    return '/dashboard';
+  return '/';
+}
+
+// Module-level bridge ref so the tap listener (registered once per process)
+// can reach the live WebView.
+const webviewBridgeRef = { current: null };
+
+function navigateWebviewTo(path) {
+  const root = path.split('?')[0];
+  if (!NOTIFY_DEEP_LINK_ROOTS.has(root)) return;
+  if (!webviewBridgeRef.current) return;
+  webviewBridgeRef.current.injectJavaScript(`
+    try {
+      window.dispatchEvent(new CustomEvent('bookit-native-navigate', { detail: ${JSON.stringify({ path })} }));
+    } catch (_) {}
+    true;
+  `);
+}
+
+try {
+  Notifications.addNotificationResponseReceivedListener((response) => {
+    const data = response?.notification?.request?.content?.data;
+    navigateWebviewTo(deepLinkForNotification(data || {}));
+  });
+} catch {
+  /* non-fatal in headless boot */
+}
+
+async function recordPushDiagnostic(pushRegistration) {
+  try {
+    await AsyncStorage.setItem(
+      PUSH_DIAGNOSTICS_KEY,
+      JSON.stringify({ pushRegistration, pushRegistrationAt: Date.now() }),
+    );
+  } catch {
+    /* diagnostics are best effort */
+  }
+}
+
+/** Mint + register the Expo push token directly with the server (Bearer auth). */
+async function registerPushTokenWithServer() {
+  try {
+    const permission = await Notifications.getPermissionsAsync();
+    if (permission.status !== 'granted') {
+      await recordPushDiagnostic('permission-denied');
+      return;
+    }
+    const accessToken = await AsyncStorage.getItem(TOKEN_KEY);
+    if (!accessToken) {
+      await recordPushDiagnostic('no-session');
+      return;
+    }
+    const token = await registerForPushNotificationsAsync();
+    if (!token) {
+      await recordPushDiagnostic('token-failed');
+      return;
+    }
+    const res = await fetch(`${BOOKIT_URL}/api/notifications/push-tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ token, platform: Platform.OS }),
+    });
+    if (!res.ok) {
+      await recordPushDiagnostic(`server-${res.status}`);
+      return;
+    }
+    await AsyncStorage.setItem(PUSH_TOKEN_KEY, token);
+    await recordPushDiagnostic('registered');
+  } catch {
+    await recordPushDiagnostic('network');
+  }
+}
+
+async function deactivatePushTokenWithServer() {
+  try {
+    const token = await AsyncStorage.getItem(PUSH_TOKEN_KEY);
+    const accessToken = await AsyncStorage.getItem(TOKEN_KEY);
+    if (token && accessToken) {
+      await fetch(`${BOOKIT_URL}/api/notifications/push-tokens`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ token }),
+      });
+    }
+  } catch {
+    /* best effort */
+  } finally {
+    await AsyncStorage.multiRemove([PUSH_TOKEN_KEY, TOKEN_KEY]).catch(() => undefined);
+  }
+}
+
+async function notifyLocal(title, body, data = {}) {
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title,
+        body,
+        sound: 'default',
+        data: { source: 'bookit', ...(data && typeof data === 'object' ? data : {}) },
+        ...(Platform.OS === 'android' ? { channelId: 'default' } : {}),
+      },
+      trigger: null,
+    });
+  } catch {
+    /* best effort */
+  }
+}
+
 export default function App() {
   const webviewRef = useRef(null);
   const retryTimerRef = useRef(null);
@@ -48,6 +236,86 @@ export default function App() {
   const [loadError, setLoadError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [webKey, setWebKey] = useState(0);
+  const pushTokenRef = useRef(null);
+
+  const deliverPushToken = useCallback(() => {
+    if (pushTokenRef.current && webviewRef.current) {
+      webviewRef.current.postMessage(
+        JSON.stringify({
+          type: 'bookit-push-token',
+          token: pushTokenRef.current,
+          platform: Platform.OS,
+        }),
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    webviewBridgeRef.current = webviewRef.current;
+  });
+
+  useEffect(() => {
+    let active = true;
+    void registerForPushNotificationsAsync().then((token) => {
+      if (active && token) {
+        pushTokenRef.current = token;
+        deliverPushToken();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [deliverPushToken]);
+
+  // The web app requests the token once its authenticated NotificationBell mounts.
+  const handleWebViewMessage = useCallback(
+    async (event) => {
+      try {
+        const payload = JSON.parse(event?.nativeEvent?.data || '{}');
+        if (payload?.type === 'AUTH_TOKEN' && typeof payload.token === 'string' && payload.token.length > 0) {
+          const incomingEmail = typeof payload.email === 'string' ? payload.email.toLowerCase() : '';
+          const previousEmail = (await AsyncStorage.getItem(SESSION_EMAIL_KEY)) || '';
+          if (incomingEmail && previousEmail && incomingEmail !== previousEmail) {
+            // Shared device: deactivate the previous account's push token first.
+            await deactivatePushTokenWithServer();
+          }
+          if (incomingEmail) await AsyncStorage.setItem(SESSION_EMAIL_KEY, incomingEmail);
+          await AsyncStorage.setItem(TOKEN_KEY, payload.token);
+          void registerPushTokenWithServer();
+          return;
+        }
+        if (payload?.type === 'SIGN_OUT') {
+          await deactivatePushTokenWithServer();
+          await AsyncStorage.removeItem(SESSION_EMAIL_KEY).catch(() => undefined);
+          return;
+        }
+        if (payload?.type === 'NOTIFY') {
+          // WebView content is remote: require bounded strings + allowlisted type.
+          const title = typeof payload.title === 'string' ? payload.title.slice(0, 120) : '';
+          const body = typeof payload.body === 'string' ? payload.body.slice(0, 500) : '';
+          if (!title || !body) return;
+          const data = payload.data && typeof payload.data === 'object' ? payload.data : {};
+          const safeData =
+            typeof data.type === 'string' && ALLOWED_NOTIFY_TYPES.has(data.type) ? { type: data.type } : {};
+          void notifyLocal(title, body, safeData);
+          return;
+        }
+        if (payload?.type === 'bookit-push-token-request') {
+          if (pushTokenRef.current) {
+            deliverPushToken();
+          } else {
+            void registerForPushNotificationsAsync().then((token) => {
+              if (token) {
+                pushTokenRef.current = token;
+                deliverPushToken();
+              }
+            });
+          }
+        }
+      } catch {}
+    },
+    [deliverPushToken],
+  );
 
   const clearRetryTimer = useCallback(() => {
     if (retryTimerRef.current) {
@@ -178,7 +446,9 @@ export default function App() {
           onLoadEnd={() => {
             setIsLoading(false);
             retryCountRef.current = 0;
+            deliverPushToken();
           }}
+          onMessage={handleWebViewMessage}
           onError={(syntheticEvent) => {
             const { nativeEvent } = syntheticEvent;
             setIsLoading(false);

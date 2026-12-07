@@ -10,6 +10,9 @@ const counters = {
   bookingsCreated: 0,
   bookingsCancelled: 0,
   auditWriteFailures: 0,
+  pushSent: 0,
+  pushFailed: 0,
+  pushTokensDeactivated: 0,
 };
 
 export function recordHttpRequest(statusCode: number): void {
@@ -29,6 +32,18 @@ export function recordBookingCancelled(): void {
 
 export function recordAuditWriteFailure(): void {
   counters.auditWriteFailures++;
+}
+
+export function recordPushSent(count = 1): void {
+  counters.pushSent += count;
+}
+
+export function recordPushFailed(): void {
+  counters.pushFailed++;
+}
+
+export function recordPushTokensDeactivated(count: number): void {
+  counters.pushTokensDeactivated += count;
 }
 
 export function getMetricsSnapshot() {

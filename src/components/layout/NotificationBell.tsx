@@ -4,16 +4,26 @@ import { notificationsApi, type NotificationRecord } from '../../services/api';
 import { useSSE } from '../../hooks/useSSE';
 import { Button } from '../ui';
 import { cn } from '../../lib/utils';
+import { notifyUser as raiseNotification } from '../../utils/nativeNotify';
+import {
+  enableWebPush,
+  disableWebPush,
+  getWebPushState,
+  isWebPushSupported,
+  type WebPushState,
+} from '../../utils/webPush';
 
 export default function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationRecord[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [browserPerm, setBrowserPerm] = useState<NotificationPermission | 'unsupported'>(() =>
-    typeof window !== 'undefined' && 'Notification' in window
-      ? window.Notification.permission
-      : 'unsupported',
-  );
+  const [webPushState, setWebPushState] = useState<WebPushState>('unsupported');
+
+  useEffect(() => {
+    if (isWebPushSupported()) {
+      void getWebPushState().then(setWebPushState).catch(() => {});
+    }
+  }, []);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const latestIdRef = useRef<string | null>(null);
 
@@ -23,17 +33,9 @@ export default function NotificationBell() {
       setItems(res.items);
       setUnreadCount(res.unreadCount);
       const newest = res.items[0];
-      if (
-        triggerAlert &&
-        newest &&
-        newest.id !== latestIdRef.current &&
-        typeof window !== 'undefined' &&
-        'Notification' in window &&
-        window.Notification.permission === 'granted'
-      ) {
-        try {
-          new window.Notification(newest.title, { body: newest.body });
-        } catch {}
+      if (triggerAlert && newest && newest.id !== latestIdRef.current) {
+        // Native shell bridge on phones; Web Notification fallback on desktop.
+        void raiseNotification(newest.title, newest.body, { type: newest.type });
       }
       if (newest) latestIdRef.current = newest.id;
     } catch {}
@@ -52,11 +54,25 @@ export default function NotificationBell() {
       try {
         const payload = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
         if (payload?.type === 'bookit-push-token' && typeof payload.token === 'string') {
-          void notificationsApi.registerPushToken(payload.token, payload.platform || 'unknown');
+          void notificationsApi
+            .registerPushToken(payload.token, payload.platform || 'unknown')
+            .catch(() => {});
         }
       } catch {}
     };
     window.addEventListener('message', onMessage);
+    // Ask the native Expo shell for its push token. NotificationBell only mounts
+    // for authenticated users, so the register endpoint will accept the token.
+    const rnWebView = (
+      window as unknown as {
+        ReactNativeWebView?: { postMessage?: (msg: string) => void };
+      }
+    ).ReactNativeWebView;
+    if (rnWebView?.postMessage) {
+      try {
+        rnWebView.postMessage(JSON.stringify({ type: 'bookit-push-token-request' }));
+      } catch {}
+    }
     return () => window.removeEventListener('message', onMessage);
   }, []);
 
@@ -110,17 +126,34 @@ export default function NotificationBell() {
               </button>
             )}
           </div>
-          {browserPerm === 'default' && (
+          {webPushState === 'off' && (
             <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-primary/5 px-3 py-2 text-xs">
-              <span className="text-muted-foreground">Get push alerts in your browser</span>
+              <span className="text-muted-foreground">Get push alerts even when BookIt! is closed</span>
               <button
                 type="button"
-                onClick={async () => setBrowserPerm(await window.Notification.requestPermission())}
+                onClick={async () => setWebPushState(await enableWebPush())}
                 className="shrink-0 font-semibold text-primary hover:underline"
               >
                 Enable
               </button>
             </div>
+          )}
+          {webPushState === 'on' && (
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-primary/5 px-3 py-2 text-xs">
+              <span className="text-muted-foreground">Browser push alerts are on</span>
+              <button
+                type="button"
+                onClick={async () => setWebPushState(await disableWebPush())}
+                className="shrink-0 font-semibold text-primary hover:underline"
+              >
+                Disable
+              </button>
+            </div>
+          )}
+          {webPushState === 'denied' && (
+            <p className="mt-2 rounded-xl bg-secondary/60 px-3 py-2 text-xs text-muted-foreground">
+              Notifications are blocked in your browser settings.
+            </p>
           )}
           <div className="mt-2 max-h-80 space-y-1.5 overflow-y-auto">
             {items.length === 0 ? (

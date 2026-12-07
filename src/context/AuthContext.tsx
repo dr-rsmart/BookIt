@@ -22,6 +22,7 @@ import {
   type CurrentUser,
   type SessionErrorCode,
 } from '../services/api';
+import { postToNativeShell } from '../utils/nativeNotify';
 
 interface AuthContextValue {
   user: CurrentUser | null;
@@ -91,7 +92,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await authApi.login(email, password);
-    if (res.token) setAuthBearerToken(res.token);
+    if (res.token) {
+      setAuthBearerToken(res.token);
+      postToNativeShell({ type: 'AUTH_TOKEN', token: res.token, email: res.user.email });
+    }
     hadSessionRef.current = true;
     setSessionError(null);
     setUser(res.user);
@@ -101,7 +105,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (data: { email: string; password: string; fullName?: string; phone?: string }) => {
       const res = await authApi.register(data);
-      if (res.token) setAuthBearerToken(res.token);
+      if (res.token) {
+        setAuthBearerToken(res.token);
+        postToNativeShell({ type: 'AUTH_TOKEN', token: res.token, email: res.user.email });
+      }
       hadSessionRef.current = true;
       setSessionError(null);
       setUser(res.user);
@@ -119,6 +126,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // non-fatal
     } finally {
       setAuthBearerToken(null);
+      postToNativeShell({ type: 'SIGN_OUT' });
       hadSessionRef.current = false;
       setSessionError(null);
       setUser(null);

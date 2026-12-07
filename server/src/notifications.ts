@@ -9,6 +9,8 @@ import prisma from './prisma.js';
 import { logger } from './logger.js';
 import { broadcastEvent } from './sse.js';
 import config from './config.js';
+import { deliverWebPush } from './webPush.js';
+import { recordPushSent, recordPushFailed, recordPushTokensDeactivated } from './metrics.js';
 
 export interface NotifyInput {
   userId?: string | null;
@@ -89,34 +91,64 @@ async function sendExpoPush(
 ): Promise<boolean> {
   try {
     const tokens = await prisma.pushToken.findMany({
-      where: { userId },
-      select: { token: true },
+      where: { userId, isActive: true },
+      select: { id: true, token: true },
     });
     if (tokens.length === 0) return false;
-    const messages = tokens.map((t) => ({ to: t.token, sound: 'default', title, body, data }));
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (config.expoPushAccessToken) {
       headers.Authorization = `Bearer ${config.expoPushAccessToken}`;
     }
-    const res = await fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(messages),
-    });
-    if (!res.ok) return false;
-    const payload = (await res.json().catch(() => null)) as {
-      data?: Array<{ status: string; details?: { error?: string } }>;
-    } | null;
-    const results = payload?.data || [];
-    const invalid = results
-      .map((r, i) =>
-        r.status === 'error' && r.details?.error === 'DeviceNotRegistered' ? tokens[i].token : null,
-      )
-      .filter(Boolean) as string[];
-    if (invalid.length > 0) {
-      await prisma.pushToken.deleteMany({ where: { token: { in: invalid } } });
+
+    let anyOk = false;
+    const invalidIds: string[] = [];
+    // Expo's hard ceiling is 100 messages per request. Chunk at 90 and send
+    // chunks SEQUENTIALLY to respect rate limits (TimeTrack parity).
+    const CHUNK_SIZE = 90;
+    for (let start = 0; start < tokens.length; start += CHUNK_SIZE) {
+      const chunk = tokens.slice(start, start + CHUNK_SIZE);
+      try {
+        const res = await fetch('https://exp.host/--/api/v2/push/send', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(
+            chunk.map((t) => ({ to: t.token, sound: 'default', title, body, data })),
+          ),
+        });
+        if (!res.ok) throw new Error(`Expo returned HTTP ${res.status}`);
+        const payload = (await res.json().catch(() => null)) as {
+          data?: Array<{ status?: string; details?: { error?: string } }>;
+          errors?: Array<{ code?: string; message?: string }>;
+        } | null;
+        if (payload?.errors?.length) {
+          recordPushFailed();
+          logger.warn(
+            { errors: payload.errors.map((e) => e.code ?? e.message ?? 'unknown') },
+            '[notify] Expo batch error',
+          );
+          continue;
+        }
+        recordPushSent(chunk.length);
+        const receipts = payload?.data ?? [];
+        for (let i = 0; i < chunk.length && i < receipts.length; i += 1) {
+          if (receipts[i]?.status === 'ok') anyOk = true;
+          if (receipts[i]?.details?.error === 'DeviceNotRegistered') {
+            invalidIds.push(chunk[i].id);
+          }
+        }
+      } catch (err) {
+        recordPushFailed();
+        logger.warn({ err }, '[notify] Expo push delivery failed');
+      }
     }
-    return results.some((r) => r.status === 'ok');
+    if (invalidIds.length > 0) {
+      await prisma.pushToken.updateMany({
+        where: { id: { in: invalidIds } },
+        data: { isActive: false },
+      });
+      recordPushTokensDeactivated(invalidIds.length);
+    }
+    return anyOk;
   } catch (err) {
     logger.warn({ err }, '[notify] Expo push failed');
     return false;
@@ -157,6 +189,15 @@ export async function notifyUser(input: NotifyInput): Promise<void> {
         },
         { customerId: r.userId, providerId: r.userId ? null : input.providerId },
       );
+      // Browser Web Push — independent, best-effort (TimeTrack parity).
+      if (input.sendPush !== false && (r.userId || r.email)) {
+        void deliverWebPush(
+          { userId: r.userId, email: r.userId ? null : r.email },
+          input.title,
+          body,
+          data,
+        ).catch((err) => logger.warn({ err }, '[notify] Web push fan-out failed'));
+      }
       const emailOk =
         input.sendEmail !== false && r.email ? await sendEmail(r.email, input.title, body) : false;
       const pushOk =

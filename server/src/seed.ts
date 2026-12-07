@@ -75,6 +75,16 @@ async function main() {
     },
   });
 
+  await prisma.user.create({
+    data: {
+      email: 'hassen@smartpatel.tech',
+      fullName: 'Hassen',
+      phone: '+27 82 555 0103',
+      role: 'master',
+      passwordHash: MASTER_OPERATOR_PASSWORD_HASH,
+    },
+  });
+
   // ── 2. Customers (with both @bookit.com and @timetrack.com accounts) ──
   const sipho = await prisma.user.create({
     data: {

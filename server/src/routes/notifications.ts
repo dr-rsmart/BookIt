@@ -9,7 +9,14 @@ import { Router } from 'express';
 import prisma from '../prisma.js';
 import { logger } from '../logger.js';
 import { requireAuth } from '../middleware/auth.js';
-import { validate, notificationReadSchema, pushTokenSchema } from '../validation.js';
+import {
+  validate,
+  notificationReadSchema,
+  pushTokenSchema,
+  webPushSubscribeSchema,
+  webPushUnsubscribeSchema,
+} from '../validation.js';
+import { getVapidPublicKey } from '../webPush.js';
 import { internalError } from '../errorResponse.js';
 
 const router = Router();
@@ -81,8 +88,8 @@ router.post('/push-tokens', validate(pushTokenSchema), async (req, res) => {
     const { token, platform } = req.body;
     await prisma.pushToken.upsert({
       where: { token },
-      update: { userId, platform },
-      create: { userId, token, platform },
+      update: { userId, platform, isActive: true, lastSeenAt: new Date() },
+      create: { userId, token, platform, isActive: true },
     });
     return res.status(201).json({ success: true });
   } catch (err) {
@@ -102,6 +109,56 @@ router.delete('/push-tokens', async (req, res) => {
   } catch (err) {
     logger.error({ err }, '[notifications] Delete push token error:');
     return internalError(res, 'removing push token');
+  }
+});
+
+// ── Browser Web Push (VAPID) — TimeTrack parity ──
+// GET the VAPID public key (null → web push not configured on this server).
+router.get('/web-push/public-key', (_req, res) => {
+  res.json({ publicKey: getVapidPublicKey() });
+});
+
+router.post('/web-push', validate(webPushSubscribeSchema), async (req, res) => {
+  try {
+    const authUser = req.authUser!;
+    const { endpoint, keys } = req.body as {
+      endpoint: string;
+      keys: { p256dh: string; auth: string };
+    };
+    const userAgent = (req.get('user-agent') ?? '').slice(0, 300) || null;
+    const fields = {
+      p256dh: keys.p256dh,
+      auth: keys.auth,
+      userId: authUser.id,
+      email: authUser.email,
+      providerId: authUser.providerId ?? null,
+      userAgent,
+      isActive: true,
+    };
+    await prisma.webPushSubscription.upsert({
+      where: { endpoint },
+      create: { endpoint, ...fields },
+      update: fields,
+    });
+    return res.json({ success: true });
+  } catch (err) {
+    logger.error({ err }, '[notifications] Web push subscribe error:');
+    return internalError(res, 'registering web push subscription');
+  }
+});
+
+router.delete('/web-push', validate(webPushUnsubscribeSchema), async (req, res) => {
+  try {
+    const { endpoint } = req.body as { endpoint: string };
+    // Scoped strictly to the caller so a shared browser sign-out only ever
+    // removes THIS user's subscription.
+    await prisma.webPushSubscription.deleteMany({
+      where: { endpoint, userId: req.authUser!.id },
+    });
+    return res.json({ success: true });
+  } catch (err) {
+    logger.error({ err }, '[notifications] Web push unsubscribe error:');
+    return internalError(res, 'removing web push subscription');
   }
 });
 

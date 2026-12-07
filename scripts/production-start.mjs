@@ -52,6 +52,34 @@ try {
   process.exit(1);
 }
 
+// Idempotent operator provisioning — guarantees the platform team accounts
+// exist in every environment without a full reseed (Raees / Hassen onboarding).
+try {
+  log('Ensuring platform operator accounts exist...');
+  const require = createRequire(path.join(SERVER_DIR, 'package.json'));
+  const { PrismaClient } = require('@prisma/client');
+  const bcrypt = require('bcryptjs');
+  const prisma = new PrismaClient();
+  const operators = [
+    { email: 'ricardo@smartpatel.tech', fullName: 'Ricardo Smart', phone: '+27 82 555 0101' },
+    { email: 'raees@smartpatel.tech', fullName: 'Raees Patel', phone: '+27 82 555 0102' },
+    { email: 'hassen@smartpatel.tech', fullName: 'Hassen', phone: '+27 82 555 0103' },
+  ];
+  const operatorHash = await bcrypt.hash('ChangeMe123!', 10);
+  for (const op of operators) {
+    const existing = await prisma.user.findUnique({ where: { email: op.email } });
+    if (!existing) {
+      await prisma.user.create({
+        data: { ...op, role: 'master', passwordHash: operatorHash, mustChangePassword: true },
+      });
+      log(`Provisioned platform operator ${op.email}`);
+    }
+  }
+  await prisma.$disconnect();
+} catch (err) {
+  log(`⚠️ Operator ensure warning: ${err.message}`);
+}
+
 try {
   const require = createRequire(path.join(SERVER_DIR, 'package.json'));
   const { PrismaClient } = require('@prisma/client');
