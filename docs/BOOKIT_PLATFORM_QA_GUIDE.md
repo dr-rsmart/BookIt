@@ -124,7 +124,7 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 **A:** Cancelling an appointment in **My Bookings** (or by the business in their Dashboard) atomically updates the booking status to `cancelled` and resets the associated time slot back to `open` so other customers can reserve it.
 
 ### Q4: How do appointment reminders work?
-**A:** BookIt! runs an automated background maintenance job every 60 seconds (`server/src/cron.ts`) synchronized to South African Standard Time (`Africa/Johannesburg`). Confirmed bookings scheduled within the next 24 hours automatically receive a reminder timestamp (`reminder_sent_at`), displayed as a **Reminder sent** badge on your booking card.
+**A:** BookIt! runs an automated background maintenance job every 60 seconds (`server/src/cron.ts`) synchronized to South African Standard Time (`Africa/Johannesburg`). Each business configures its own reminder lead time (1 hour to 48 hours) in **Dashboard → Profile**. When a booking enters that window it receives a reminder timestamp (`reminder_sent_at`, shown as a **Reminder sent** badge) and the reminder is delivered through every channel: the in-app notification bell (live SSE), email (Resend), and **push notifications** — Expo push for the iOS/Android apps and VAPID Web Push for browsers via the `push-sw.js` service worker (works even with the tab closed), mirroring the TimeTrack notification architecture. Tapping a push opens the relevant screen (My Bookings for customers, Dashboard for businesses).
 
 ### Q5: How do I switch between Light Mode and Dark Mode?
 **A:** Tap the **Sun / Moon** icon in the top header bar on any page (including Login and Register). Your preference is saved locally on your device (`bookit_theme`) and respects your operating system's default appearance until overridden.
@@ -206,13 +206,14 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 
 ## 9. Demo Personas & Reference Credentials
 
-All standard demo accounts use password **`Password123`** (Platform Master operator accounts `ricardo@smartpatel.tech` and `raees@smartpatel.tech` use `ChangeMe123!`):
+All standard demo accounts use password **`Password123`** (Platform Master operator accounts `ricardo@smartpatel.tech`, `raees@smartpatel.tech` and `hassen@smartpatel.tech` use `ChangeMe123!`):
 
 | Persona / Business | Email | Alias Email | Role | Default Password |
 | --- | --- | --- | --- | --- |
 | **Platform Master** (Control Center & Simulator) | `master@smartpatel.co.za` | — | `master` | `Password123` |
 | **Ricardo Smart** (Platform Master Operator) | `ricardo@smartpatel.tech` | — | `master` | `ChangeMe123!` |
 | **Raees Patel** (Platform Master Operator) | `raees@smartpatel.tech` | — | `master` | `ChangeMe123!` |
+| **Hassen** (Platform Master Operator — onboarding) | `hassen@smartpatel.tech` | — | `master` | `ChangeMe123!` |
 | **Sandton Medical & Family Clinic** (Doctor, Sandton) | `admin@bookit.com` | `admin@timetrack.com` | `admin` | `Password123` |
 | **Atelier Hair & Beauty Studio** (Salon, Rosebank) | `thabo@bookit.com` | `thabo@timetrack.com` | `manager` | `Password123` |
 | **Cape Auto Precision Mechanics** (Mechanic, Cape Town) | `ayesha@bookit.com` | `ayesha@timetrack.com` | `manager` | `Password123` |

@@ -104,3 +104,16 @@ The application was deployed to Railway inside the **`dr-rsmart's Projects`** wo
 - **`GET /api/providers?status=published`:** Returns HTTP `200` with 6 seeded South African businesses.
 - **`POST /api/auth/login`:** Verified live authentication for `master@smartpatel.co.za` and `admin@bookit.com`.
 - **`GET /`:** Returns HTTP `200` serving the production Vite bundle with `<title>BookIt! â€” Book appointments across South Africa</title>`.
+
+---
+
+## Addendum — Notification Parity Release (2026-12-07)
+
+BookIt! now ships the same dual-channel notification architecture as TimeTrack:
+
+- **VAPID Web Push** (`web-push`): `WebPushSubscription` model, `/api/notifications/web-push` subscribe/unsubscribe/public-key routes, Workbox service worker (`public/push-sw.js`) via `vite-plugin-pwa` — browser notifications arrive even with the tab closed; tap focuses/navigates the app.
+- **Expo push hardening**: sequential 90-message chunks, batch-error handling, receipt guards, soft-deactivation of invalid tokens, Prometheus push counters.
+- **Native shell parity**: direct Bearer token registration with diagnostics, NOTIFY bridge for in-shell foreground alerts, push-tap deep links (allowlisted paths), token deactivation on sign-out/account switch.
+- **Ops**: Hassen operator account auto-provisioned at startup (`production-start.mjs`); Master Console shows tenant onboarding age with a **12m+ — billing due** flag supporting the 12-month billing rule.
+
+**Verification:** 38/38 local tests, predeploy pipeline green, production smoke (login, public-key, subscribe/unsubscribe, Hassen master login) all HTTP 200 on https://book-it.tech. iOS production build submitted via EAS; Android push pending Firebase `google-services.json` + Play service-account credentials.
