@@ -117,3 +117,10 @@ BookIt! now ships the same dual-channel notification architecture as TimeTrack:
 - **Ops**: Hassen operator account auto-provisioned at startup (`production-start.mjs`); Master Console shows tenant onboarding age with a **12m+ — billing due** flag supporting the 12-month billing rule.
 
 **Verification:** 38/38 local tests, predeploy pipeline green, production smoke (login, public-key, subscribe/unsubscribe, Hassen master login) all HTTP 200 on https://book-it.tech. iOS production build submitted via EAS; Android push pending Firebase `google-services.json` + Play service-account credentials.
+
+### Android push & submission (2026-12-07, completed via Firebase CLI + Play Console automation)
+
+- Firebase project **bookit-sa** created; Android app **za.co.smartpatel.bookit** registered (App ID 1:458483912238:android:e14ee5a086c8f1807a99bf); `google-services.json` wired into `app.json`.
+- **FCM V1 service account key** (firebase-adminsdk-fbsvc@bookit-sa) generated via IAM API and uploaded to Expo (Project credentials ? Android) — Android push delivery enabled.
+- **Play submission service account** (bookit-play-submit@bookit-sa) created, key uploaded to Expo, and invited as **account admin** in Google Play Console (verified in users list).
+- Android production EAS build + `eas submit` automated via `scripts/watch-android-submit.mjs`.
