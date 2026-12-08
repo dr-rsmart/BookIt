@@ -45,6 +45,37 @@ describe('>90% — failure detection & recovery (WS1)', () => {
   }, 30_000);
 });
 
+describe('tenant isolation & master-only business switching', () => {
+  it('blocks a business admin from reading another tenant bookings/stats/report', async () => {
+    const listRes = await fetch(`${baseUrl}/api/providers?status=published&limit=60`);
+    const items = ((await listRes.json()) as any).items as Array<{ id: string }>;
+    const other = items.find((p) => p.id !== providerId);
+    expect(other).toBeTruthy();
+    for (const path of [
+      `/api/bookings?provider_id=${other!.id}`,
+      `/api/bookings/stats?provider_id=${other!.id}`,
+      `/api/bookings/report?provider_id=${other!.id}`,
+    ]) {
+      const r = await fetch(`${baseUrl}${path}`, { headers: { Cookie: adminCookie } });
+      expect(r.status).toBe(403);
+    }
+  });
+
+  it('rejects non-master demo-login and impersonation (no business-to-business switching)', async () => {
+    const dl = await fetch(`${baseUrl}/api/master/demo-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ providerId }),
+    });
+    expect(dl.status).toBe(403);
+    const imp = await fetch(`${baseUrl}/api/master/impersonate/${providerId}`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+    });
+    expect(imp.status).toBe(403);
+  });
+});
+
 let server: http.Server;
 let baseUrl = '';
 let customerCookie = '';

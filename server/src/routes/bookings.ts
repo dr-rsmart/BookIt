@@ -252,6 +252,10 @@ router.get('/', requireAuth, async (req, res) => {
       ];
     } else if (authUser.providerId) {
       where.providerId = authUser.providerId;
+    } else if (authUser.role !== 'master') {
+      // Tenant-isolation guard: a business account with no linked provider must
+      // NEVER fall through to an unfiltered (all-tenant) booking query.
+      return res.json({ items: [], total: 0, limit: meta.limit, offset: meta.offset });
     }
 
     if (tab === 'upcoming') {

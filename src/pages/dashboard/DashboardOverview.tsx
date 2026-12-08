@@ -378,17 +378,6 @@ export default function DashboardOverview() {
             </p>
           </div>
           <div className="flex w-full flex-wrap gap-2 sm:w-auto">
-            {isMasterOperator && (
-              <Button
-                type="button"
-                variant="outline"
-                className="flex-1 rounded-full gap-1.5 sm:flex-none"
-                onClick={() => navigate('/demo')}
-              >
-                <Sparkles className="h-3.5 w-3.5 text-primary" />
-                Switch business
-              </Button>
-            )}
             <ManualBookingModal
               provider={provider}
               onCreated={() => void loadStats()}
