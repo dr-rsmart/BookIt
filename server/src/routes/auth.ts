@@ -40,7 +40,7 @@ import { sendEmail } from '../notifications.js';
 import {
   buildOtpEmailHtml,
   buildResetEmailHtml,
-  isEmailConfigured,
+  isLiveEmailEnabled,
 } from '../emailService.js';
 import config from '../config.js';
 import {
@@ -552,7 +552,7 @@ router.post('/forgot-password', loginRateLimit, async (req, res) => {
       if (
         !sent &&
         !config.isProduction &&
-        (process.env.NODE_ENV === 'test' || !isEmailConfigured())
+        (process.env.NODE_ENV === 'test' || !isLiveEmailEnabled())
       ) {
         logger.info({ resetUrl }, '[auth] DEV reset link (test mode or email unconfigured)');
         devResetUrl = resetUrl;
@@ -689,7 +689,7 @@ router.post('/otp/send', loginRateLimit, validate(otpSendSchema), async (req, re
     if (!sent) {
       if (
         !config.isProduction &&
-        (process.env.NODE_ENV === 'test' || !isEmailConfigured())
+        (process.env.NODE_ENV === 'test' || !isLiveEmailEnabled())
       ) {
         logger.info({ email, code }, '[auth] DEV OTP code (test mode or email unconfigured)');
         return res.json({ success: true, devCode: code });

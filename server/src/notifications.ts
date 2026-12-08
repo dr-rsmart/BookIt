@@ -17,6 +17,22 @@ import { recordPushSent, recordPushFailed, recordPushTokensDeactivated } from '.
 
 const OPS_ALERT_EMAIL = process.env.OPS_ALERT_EMAIL || 'admin@smartpatel.tech';
 
+// Spam-safety: batch ops/dead-letter alerts into ONE digest per tick instead of
+// one email per event (many messages to a single inbox look like backscatter).
+const opsDigest: string[] = [];
+export function queueOpsAlert(line: string): void {
+  opsDigest.push(line);
+}
+export async function flushOpsDigest(): Promise<void> {
+  if (opsDigest.length === 0) return;
+  const lines = opsDigest.splice(0, opsDigest.length);
+  await sendEmail(
+    OPS_ALERT_EMAIL,
+    `[BookIt] ops digest: ${lines.length} event(s)`,
+    lines.join('\n'),
+  ).catch(() => undefined);
+}
+
 export interface NotifyInput {
   userId?: string | null;
   providerId?: string | null;
@@ -341,7 +357,12 @@ export async function runOutboxTick(): Promise<void> {
     orderBy: { nextAttemptAt: 'asc' },
     take: 50,
   });
+  // Burst guard: cap outbound emails per tick; remaining jobs stay pending and
+  // are picked up next tick (cron runs every 60s), keeping us under sender limits.
+  const MAX_EMAILS_PER_TICK = 8;
+  let emailsThisTick = 0;
   for (const job of jobs) {
+    if (emailsThisTick >= MAX_EMAILS_PER_TICK) break;
     let via: string | null = null;
     let failure = 'all channels failed';
     try {
@@ -352,6 +373,7 @@ export async function runOutboxTick(): Promise<void> {
     }
     const attempts = job.attempts + 1;
     if (via) {
+      if (via.includes('email')) emailsThisTick++;
       await prisma.notificationOutbox.update({
         where: { id: job.id },
         data: { status: 'delivered', deliveredVia: via, attempts, lastError: null },
@@ -375,11 +397,9 @@ export async function runOutboxTick(): Promise<void> {
         data: { status: 'dead', attempts, lastError: failure, alertedAt: new Date() },
       });
       logger.warn({ jobId: job.id, type: job.type }, '[outbox] Job dead-lettered after max attempts');
-      void sendEmail(
-        OPS_ALERT_EMAIL,
-        `[BookIt] Notification dead-lettered: ${job.type}`,
-        `A "${job.type}" notification to ${job.email || job.userId || 'unknown'} failed after ${attempts} attempts. Booking: ${job.bookingId || 'n/a'}. Last error: ${failure}`,
-      ).catch(() => undefined);
+      queueOpsAlert(
+        `Dead-letter ${job.type} to ${job.email || job.userId || 'unknown'} (booking ${job.bookingId || 'n/a'}) after ${attempts} attempts: ${failure}`,
+      );
     } else {
       await prisma.notificationOutbox.update({
         where: { id: job.id },
@@ -391,4 +411,5 @@ export async function runOutboxTick(): Promise<void> {
       });
     }
   }
+  await flushOpsDigest();
 }

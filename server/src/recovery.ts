@@ -8,7 +8,7 @@
 
 import prisma from './prisma.js';
 import { businessNow, businessDateStr, businessTimeToEpoch } from './timezone.js';
-import { notifyUser } from './notifications.js';
+import { notifyUser, queueOpsAlert, flushOpsDigest } from './notifications.js';
 import { bookingManagePath } from './signedLinks.js';
 import { buildBookingEmailContext } from './bookingEmail.js';
 
@@ -56,11 +56,11 @@ export async function raiseIncident(
   booking: IncidentBooking,
   type: string,
   detail: string,
-): Promise<void> {
+): Promise<boolean> {
   const existing = await prisma.bookingIncident.findFirst({
     where: { bookingId: booking.id, type, status: { in: ['open', 'recovering'] } },
   });
-  if (existing) return;
+  if (existing) return false;
 
   await prisma.bookingIncident.create({
     data: {
@@ -100,7 +100,7 @@ export async function raiseIncident(
       intro: gentle ? 'We are confirming with the business.' : 'We are sorry for the disruption — rebook below.',
       ctaLabel: gentle ? 'View booking' : 'Rebook now',
     },
-    redundant: true,
+    redundant: !gentle,
   });
 
   void notifyUser({
@@ -111,16 +111,12 @@ export async function raiseIncident(
       : `Action needed: ${booking.customerName} (${type})`,
     body: detail,
     data: { bookingId: booking.id, providerId: booking.providerId, path: '/dashboard/bookings' },
-    redundant: true,
   });
 
-  void notifyUser({
-    email: OPS_EMAIL,
-    type: 'ops_incident',
-    title: `[BookIt incident] ${type} — ${booking.providerName}`,
-    body: `Booking ${booking.id}: ${booking.customerName}, ${booking.date} ${booking.startTime}. ${detail}`,
-    data: { bookingId: booking.id, providerId: booking.providerId },
-  });
+  queueOpsAlert(
+    `Incident ${type}: ${booking.providerName} — ${booking.customerName}, ${booking.date} ${booking.startTime} (booking ${booking.id}). ${detail}`,
+  );
+  return true;
 }
 
 /** Provider day-of schedule reminder + confirm prompt (once per provider/day). */
@@ -145,7 +141,6 @@ async function providerDayReminders(dateStr: string): Promise<void> {
       title: `You have ${ids.length} appointment${ids.length === 1 ? '' : 's'} today`,
       body: "Open your dashboard to review today's schedule and confirm attendance.",
       data: { providerId, path: '/dashboard/bookings' },
-      redundant: true,
     });
   }
 }
@@ -153,6 +148,8 @@ async function providerDayReminders(dateStr: string): Promise<void> {
 export async function runRecoveryTick(): Promise<void> {
   const { dateStr, timeStr } = businessNow();
   const nowMs = Date.now();
+  const MAX_NEW_INCIDENTS = 10;
+  let created = 0;
 
   await providerDayReminders(dateStr);
 
@@ -168,27 +165,42 @@ export async function runRecoveryTick(): Promise<void> {
     take: 50,
   });
   for (const b of soon) {
+    if (created >= MAX_NEW_INCIDENTS) break;
     const startEpoch = businessTimeToEpoch(b.date, b.startTime);
     if (Number.isNaN(startEpoch)) continue;
     const msUntil = startEpoch - nowMs;
     if (msUntil <= 0 || msUntil > 2 * 60 * 60 * 1000) continue;
     await prisma.booking.update({ where: { id: b.id }, data: { atRiskNotifiedAt: new Date() } });
-    await raiseIncident(b, 'provider_unconfirmed', 'Provider has not confirmed attendance within 2h of start.');
+    if (
+      await raiseIncident(b, 'provider_unconfirmed', 'Provider has not confirmed attendance within 2h of start.')
+    ) {
+      created++;
+    }
   }
 
-  // Unserved: past end time, still confirmed, never confirmed/arrived → likely wasted trip.
+  // Unserved: RECENT (<=48h) past-end bookings still confirmed & unconfirmed.
+  // The lower date bound prevents blasting ancient historical backlog on boot.
+  const cutoff = businessDateStr(new Date(nowMs - 48 * 60 * 60 * 1000));
   const past = await prisma.booking.findMany({
     where: {
       status: 'confirmed',
       providerConfirmedAt: null,
       arrivedAt: null,
+      date: { gte: cutoff },
       OR: [{ date: { lt: dateStr } }, { date: dateStr, endTime: { lte: timeStr } }],
     },
     take: 50,
   });
   for (const b of past) {
-    await raiseIncident(b, 'unserved', 'Appointment time passed without provider confirmation or arrival.');
+    if (created >= MAX_NEW_INCIDENTS) break;
+    if (
+      await raiseIncident(b, 'unserved', 'Appointment time passed without provider confirmation or arrival.')
+    ) {
+      created++;
+    }
   }
+
+  await flushOpsDigest();
 }
 
 export { OPS_EMAIL };
@@ -224,7 +236,6 @@ export async function notifyWaitlistForSlot(slot: {
         path: `/providers/${slot.providerId}/book?slot=${slot.id}`,
         ctaLabel: 'Book this slot',
       },
-      redundant: true,
     });
   }
 }

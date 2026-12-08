@@ -584,6 +584,7 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
                 intro: customerCtx.intro,
                 ctaLabel: customerCtx.ctaLabel,
               },
+              redundant: booking.status !== 'pending',
             })
           : null;
 
@@ -897,7 +898,6 @@ router.post('/:id/confirm', requireAuth, async (req, res) => {
       title: `Confirmed: ${b.providerName} is expecting you`,
       body: ctx.body,
       data: { bookingId: id, providerId: b.providerId, path: ctx.path, rows: ctx.rows, intro: 'The business has confirmed your appointment.', ctaLabel: ctx.ctaLabel },
-      redundant: true,
     });
     return res.json(serializeBooking(updated));
   } catch (err) {

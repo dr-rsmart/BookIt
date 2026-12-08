@@ -142,7 +142,6 @@ export async function runBookingMaintenanceTick(): Promise<void> {
           intro: 'Your appointment is coming up soon.',
           ctaLabel: soonCtx.ctaLabel,
         },
-        redundant: true,
       });
     }
 

@@ -251,6 +251,17 @@ export function isEmailConfigured(): boolean {
   return Boolean(config.resendApiKey) || isSmtpConfigured();
 }
 
+/**
+ * Spam-safety gate: real outbound email is only enabled in production, or when
+ * explicitly opted-in via EMAIL_ALLOW_NON_PROD=true. Local dev / test never
+ * blasts real inboxes on every change or cron tick.
+ */
+export function isLiveEmailEnabled(): boolean {
+  if (process.env.NODE_ENV === 'test') return false;
+  if (!config.isProduction && process.env.EMAIL_ALLOW_NON_PROD !== 'true') return false;
+  return isEmailConfigured();
+}
+
 /** ctp-now parity ladder: Resend HTTP API first, raw-socket SMTP fallback second. */
 export async function deliverEmail(params: {
   to: string;
@@ -268,6 +279,14 @@ export async function deliverEmail(params: {
   ).trim();
   const replyTo = params.replyTo || DEFAULT_SENDER_EMAIL;
   const recipientEmail = extractAddress(params.to);
+
+  if (!isLiveEmailEnabled()) {
+    logger.info(
+      { to: recipientEmail, subject: params.subject },
+      '[email] Suppressed (non-production). Set EMAIL_ALLOW_NON_PROD=true to send live.',
+    );
+    return { delivered: false, channel: 'none', sender: extractAddress(from) };
+  }
 
   if (config.resendApiKey && process.env.NODE_ENV !== 'test') {
     try {

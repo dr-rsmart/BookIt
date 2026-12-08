@@ -7,6 +7,32 @@ import { signBookingLink, verifyBookingLink, bookingLinkExpiry } from '../signed
 import { generateOtpCode, hashOtpCode, verifyOtpHash } from '../authOtp.js';
 import { OUTBOX_MAX_ATTEMPTS, OUTBOX_BACKOFF_MS } from '../notifications.js';
 import { signTrackingToken, verifyTrackingToken } from '../signedLinks.js';
+import { isLiveEmailEnabled } from '../emailService.js';
+
+describe('email live-send gate (spam safety)', () => {
+  it('suppresses live email outside production unless explicitly opted in', () => {
+    const prevEnv = process.env.NODE_ENV;
+    const prevAllow = process.env.EMAIL_ALLOW_NON_PROD;
+    const prevPass = process.env.SMTP_PASS;
+    try {
+      process.env.NODE_ENV = 'development';
+      delete process.env.EMAIL_ALLOW_NON_PROD;
+      process.env.SMTP_PASS = 'dummy';
+      expect(isLiveEmailEnabled()).toBe(false);
+      process.env.EMAIL_ALLOW_NON_PROD = 'true';
+      expect(isLiveEmailEnabled()).toBe(true);
+      process.env.NODE_ENV = 'test';
+      expect(isLiveEmailEnabled()).toBe(false);
+    } finally {
+      if (prevEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevEnv;
+      if (prevAllow === undefined) delete process.env.EMAIL_ALLOW_NON_PROD;
+      else process.env.EMAIL_ALLOW_NON_PROD = prevAllow;
+      if (prevPass === undefined) delete process.env.SMTP_PASS;
+      else process.env.SMTP_PASS = prevPass;
+    }
+  });
+});
 
 describe('notification tracking tokens (>90% WS2)', () => {
   it('roundtrips a valid tracking token and rejects tampering', () => {
