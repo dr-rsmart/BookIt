@@ -1,0 +1,14 @@
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+const sa = JSON.parse(fs.readFileSync('google-service-account.json', 'utf8'));
+const PKG = 'za.co.smartpatel.bookit';
+const b64url = (x) => Buffer.from(x).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const now = Math.floor(Date.now() / 1000);
+const payload = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' })) + '.' + b64url(JSON.stringify({ iss: sa.client_email, scope: 'https://www.googleapis.com/auth/androidpublisher', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }));
+const sig = crypto.createSign('RSA-SHA256').update(payload).sign(sa.private_key);
+const assertion = payload + '.' + b64url(sig);
+const tok = await (await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }) })).json();
+const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${PKG}/tracks/internal`, { headers: { Authorization: `Bearer ${tok.access_token}` } });
+const j = await r.json();
+console.log('HTTP', r.status);
+console.log('internal track releases:', JSON.stringify((j.releases || []).map(x => ({ name: x.name, versionCodes: x.versionCodes, status: x.status }))));
