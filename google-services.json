@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "458483912238",
+    "project_id": "bookit-sa",
+    "storage_bucket": "bookit-sa.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:458483912238:android:e14ee5a086c8f1807a99bf",
+        "android_client_info": {
+          "package_name": "za.co.smartpatel.bookit"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBQy4zsdTiFoaACZBtnw7I7DBKXX5HMII0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
