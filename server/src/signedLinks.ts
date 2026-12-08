@@ -64,3 +64,31 @@ export function bookingLinkExpiry(date: string, startTime: string): number {
 export function bookingManagePath(booking: { id: string; date: string; startTime: string }): string {
   return `/r/${signBookingLink(booking.id, bookingLinkExpiry(booking.date, booking.startTime))}`;
 }
+
+/** Notification open/click tracking token (id-only, signed). */
+export function signTrackingToken(notificationId: string): string {
+  const payload = Buffer.from(JSON.stringify({ n: notificationId, p: 'track' })).toString('base64url');
+  return `${payload}.${hmac(payload).toString('base64url')}`;
+}
+
+export function verifyTrackingToken(token: unknown): string | null {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  let sigBuf: Buffer;
+  try {
+    sigBuf = Buffer.from(sig, 'base64url');
+  } catch {
+    return null;
+  }
+  const expected = hmac(payload);
+  if (sigBuf.length !== expected.length || !crypto.timingSafeEqual(sigBuf, expected)) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (typeof claims.n !== 'string' || claims.p !== 'track') return null;
+    return claims.n;
+  } catch {
+    return null;
+  }
+}

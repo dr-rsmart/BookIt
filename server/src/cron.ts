@@ -14,6 +14,7 @@ import { broadcastEvent } from './sse.js';
 import { notifyUser, runOutboxTick } from './notifications.js';
 import { bookingManagePath } from './signedLinks.js';
 import { buildBookingEmailContext } from './bookingEmail.js';
+import { runRecoveryTick } from './recovery.js';
 
 let cronTimer: NodeJS.Timeout | null = null;
 const INSTANCE_ID = `bt-node-${process.pid}-${Math.random().toString(36).slice(2, 7)}`;
@@ -106,6 +107,42 @@ export async function runBookingMaintenanceTick(): Promise<void> {
           intro: remindCtx.intro,
           ctaLabel: remindCtx.ctaLabel,
         },
+      });
+    }
+
+    // Escalating cadence: a second "starting soon" reminder ~2h before start.
+    const soonReminders = await prisma.booking.findMany({
+      where: {
+        status: { in: ['confirmed', 'pending'] },
+        reminderSentAt: { not: null },
+        secondReminderSentAt: null,
+        date: { gte: dateStr, lte: maxHorizonDate },
+      },
+      take: 100,
+    });
+    for (const b of soonReminders) {
+      const startEpoch = businessTimeToEpoch(b.date, b.startTime);
+      if (Number.isNaN(startEpoch)) continue;
+      const msUntil = startEpoch - nowMs;
+      if (msUntil <= 0 || msUntil > 120 * 60_000) continue;
+      await prisma.booking.update({ where: { id: b.id }, data: { secondReminderSentAt: new Date() } });
+      const soonCtx = buildBookingEmailContext(b, 'customer', 'reminder', { managePath: bookingManagePath(b) });
+      void notifyUser({
+        userId: b.customerId,
+        email: b.customerEmail,
+        providerId: b.providerId,
+        type: 'booking_reminder_soon',
+        title: `Starting soon: ${b.serviceName} at ${b.startTime}`,
+        body: soonCtx.body,
+        data: {
+          bookingId: b.id,
+          providerId: b.providerId,
+          path: soonCtx.path,
+          rows: soonCtx.rows,
+          intro: 'Your appointment is coming up soon.',
+          ctaLabel: soonCtx.ctaLabel,
+        },
+        redundant: true,
       });
     }
 
@@ -232,9 +269,23 @@ export function startCron(): void {
   cronTimer = setInterval(() => {
     void runBookingMaintenanceTick();
     void runOutboxMaintenanceTick();
+    void runRecoveryMaintenanceTick();
   }, 60_000);
   cronTimer.unref?.();
   logger.info('[cron] BookIt! maintenance cron started (60s interval).');
+}
+
+// >90% plan: failure detection & recovery runs under its own lock.
+export async function runRecoveryMaintenanceTick(): Promise<void> {
+  const locked = await acquireLock('booking_recovery', 120_000);
+  if (!locked) return;
+  try {
+    await runRecoveryTick();
+  } catch (err) {
+    logger.warn({ err }, '[cron] Recovery tick warning:');
+  } finally {
+    await releaseLock('booking_recovery');
+  }
 }
 
 export function stopCron(): void {

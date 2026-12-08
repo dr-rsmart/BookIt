@@ -12,7 +12,10 @@ import { broadcastEvent } from './sse.js';
 import config from './config.js';
 import { deliverWebPush } from './webPush.js';
 import { deliverEmail, buildNotificationHtml, buildBookingEmailHtml } from './emailService.js';
+import { signTrackingToken } from './signedLinks.js';
 import { recordPushSent, recordPushFailed, recordPushTokensDeactivated } from './metrics.js';
+
+const OPS_ALERT_EMAIL = process.env.OPS_ALERT_EMAIL || 'admin@smartpatel.tech';
 
 export interface NotifyInput {
   userId?: string | null;
@@ -24,6 +27,7 @@ export interface NotifyInput {
   data?: Record<string, unknown>;
   sendEmail?: boolean;
   sendPush?: boolean;
+  redundant?: boolean;
 }
 
 interface Recipient {
@@ -158,6 +162,7 @@ export interface NotificationTxInput {
   data?: Record<string, unknown>;
   sendEmail?: boolean;
   sendPush?: boolean;
+  redundant?: boolean;
 }
 
 /**
@@ -196,6 +201,7 @@ export async function enqueueNotificationTx(
       data: data as object,
       skipPush: input.sendPush === false,
       skipEmail: input.sendEmail === false,
+      redundant: input.redundant === true,
     },
   });
   return created;
@@ -261,6 +267,9 @@ async function deliverOutboxJob(job: {
   data: unknown;
   skipPush: boolean;
   skipEmail: boolean;
+  redundant: boolean;
+  notificationId: string | null;
+  bookingId: string | null;
 }): Promise<string | null> {
   const data = (job.data && typeof job.data === 'object' ? job.data : {}) as Record<
     string,
@@ -296,10 +305,16 @@ async function deliverOutboxJob(job: {
       }
     }
   }
-  if (pushOk) return 'push';
+  if (pushOk && !job.redundant) return 'push';
+  let emailOk = false;
   if (!job.skipEmail && job.email) {
     const path = typeof data.path === 'string' ? data.path : null;
-    const ctaUrl = path ? `${config.publicWebUrl}${path}` : undefined;
+    const trackToken = job.notificationId ? signTrackingToken(job.notificationId) : null;
+    const ctaUrl = path
+      ? trackToken
+        ? `${config.publicWebUrl}/api/track/click/${trackToken}?to=${encodeURIComponent(path)}`
+        : `${config.publicWebUrl}${path}`
+      : undefined;
     const rows = Array.isArray(data.rows) ? (data.rows as Array<[string, string]>) : null;
     const html = rows
       ? buildBookingEmailHtml({
@@ -308,11 +323,14 @@ async function deliverOutboxJob(job: {
           rows,
           ctaUrl,
           ctaLabel: typeof data.ctaLabel === 'string' ? data.ctaLabel : undefined,
+          trackToken: trackToken || undefined,
         })
-      : buildNotificationHtml(job.title, job.body, ctaUrl);
-    const emailOk = await sendEmail(job.email, job.title, job.body, undefined, html);
-    if (emailOk) return 'email';
+      : buildNotificationHtml(job.title, job.body, ctaUrl, trackToken || undefined);
+    emailOk = await sendEmail(job.email, job.title, job.body, undefined, html);
   }
+  if (pushOk && emailOk) return 'push+email';
+  if (pushOk) return 'push';
+  if (emailOk) return 'email';
   return null;
 }
 
@@ -339,19 +357,29 @@ export async function runOutboxTick(): Promise<void> {
         data: { status: 'delivered', deliveredVia: via, attempts, lastError: null },
       });
       if (job.notificationId) {
+        const now = new Date();
         await prisma.notification
           .update({
             where: { id: job.notificationId },
-            data: via === 'push' ? { pushSentAt: new Date() } : { emailSentAt: new Date() },
+            data: {
+              deliveredAt: now,
+              ...(via.includes('push') ? { pushSentAt: now } : {}),
+              ...(via.includes('email') ? { emailSentAt: now } : {}),
+            },
           })
           .catch(() => undefined);
       }
     } else if (attempts >= OUTBOX_MAX_ATTEMPTS) {
       await prisma.notificationOutbox.update({
         where: { id: job.id },
-        data: { status: 'dead', attempts, lastError: failure },
+        data: { status: 'dead', attempts, lastError: failure, alertedAt: new Date() },
       });
       logger.warn({ jobId: job.id, type: job.type }, '[outbox] Job dead-lettered after max attempts');
+      void sendEmail(
+        OPS_ALERT_EMAIL,
+        `[BookIt] Notification dead-lettered: ${job.type}`,
+        `A "${job.type}" notification to ${job.email || job.userId || 'unknown'} failed after ${attempts} attempts. Booking: ${job.bookingId || 'n/a'}. Last error: ${failure}`,
+      ).catch(() => undefined);
     } else {
       await prisma.notificationOutbox.update({
         where: { id: job.id },

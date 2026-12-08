@@ -8,7 +8,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Clock, Loader2, Check, MapPin } from 'lucide-react';
+import { ArrowLeft, Clock, Loader2, Check, MapPin, Flag } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   bookingsApi,
@@ -118,6 +118,23 @@ export default function Reschedule() {
       setDone({ kind: 'cancelled', booking: updated });
     } catch (err: any) {
       toast.error(err?.message || 'Could not cancel');
+    }
+  };
+
+  const reportProblem = async () => {
+    if (!booking) return;
+    const detail = window.prompt(
+      "Tell us what went wrong (e.g. the business didn't show, wrong service, can't make it):",
+    );
+    if (detail === null) return;
+    try {
+      await bookingsApi.reportIssue(booking.id, {
+        detail: detail.trim() || 'Customer reported a problem.',
+        ...(token ? { token } : {}),
+      });
+      toast.success("Thanks — we've flagged this to the business and will help you rebook.");
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not report the problem');
     }
   };
 
@@ -247,17 +264,26 @@ export default function Reschedule() {
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <ConfirmDialog
-            title="Cancel this appointment?"
-            description="The slot will be released for someone else to book."
-            confirmLabel="Cancel appointment"
-            onConfirm={confirmCancel}
-            trigger={
-              <Button variant="ghost" className="text-muted-foreground hover:text-destructive">
-                Cancel booking
-              </Button>
-            }
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <ConfirmDialog
+              title="Cancel this appointment?"
+              description="The slot will be released for someone else to book."
+              confirmLabel="Cancel appointment"
+              onConfirm={confirmCancel}
+              trigger={
+                <Button variant="ghost" className="text-muted-foreground hover:text-destructive">
+                  Cancel booking
+                </Button>
+              }
+            />
+            <Button
+              variant="ghost"
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => void reportProblem()}
+            >
+              <Flag className="mr-1.5 h-4 w-4" /> Report a problem
+            </Button>
+          </div>
           <Button
             className="rounded-full"
             disabled={!selectedSlot || submitting}

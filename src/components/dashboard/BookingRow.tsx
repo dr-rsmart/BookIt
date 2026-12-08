@@ -90,6 +90,32 @@ export default function BookingRow({
 
   const isActive = booking.status === 'pending' || booking.status === 'confirmed';
 
+  const confirmAttendance = async () => {
+    setBusy(true);
+    try {
+      await bookingsApi.confirmAttendance(booking.id);
+      toast.success('Attendance confirmed — the customer has been notified.');
+      onChange();
+    } catch (err: any) {
+      toast.error(err.message || 'Could not confirm attendance');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const markArrived = async () => {
+    setBusy(true);
+    try {
+      await bookingsApi.markArrived(booking.id);
+      toast.success('Customer marked as arrived.');
+      onChange();
+    } catch (err: any) {
+      toast.error(err.message || 'Could not mark arrival');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="rounded-2xl border border-border bg-card p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -174,6 +200,28 @@ export default function BookingRow({
             onClick={() => updateStatus('confirmed')}
           >
             <Check className="mr-1.5 h-3.5 w-3.5" /> Confirm
+          </Button>
+        )}
+        {booking.status === 'confirmed' && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="rounded-full"
+            disabled={busy}
+            onClick={confirmAttendance}
+          >
+            <Check className="mr-1.5 h-3.5 w-3.5" /> Confirm attendance
+          </Button>
+        )}
+        {isActive && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="rounded-full"
+            disabled={busy}
+            onClick={markArrived}
+          >
+            <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Arrived
           </Button>
         )}
         {isActive && (

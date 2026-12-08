@@ -12,6 +12,38 @@ import { businessNow, businessDateStr } from '../timezone.js';
 import { signBookingLink, bookingLinkExpiry } from '../signedLinks.js';
 import { runOutboxTick } from '../notifications.js';
 import { runBookingMaintenanceTick } from '../cron.js';
+import { runRecoveryTick } from '../recovery.js';
+
+describe('>90% — failure detection & recovery (WS1)', () => {
+  it('flags an unserved past booking and opens a recovery incident', async () => {
+    const yesterday = businessDateStr(new Date(Date.now() - 24 * 60 * 60 * 1000));
+    const booking = await prisma.booking.create({
+      data: {
+        providerId,
+        providerName: 'Recovery Test Business',
+        serviceName: 'Test Service',
+        customerName: 'Recovery Customer',
+        customerEmail: `recovery-${Date.now()}@example.com`,
+        date: yesterday,
+        startTime: '09:00',
+        endTime: '10:00',
+        status: 'confirmed',
+      },
+    });
+    try {
+      await runRecoveryTick();
+      const incident = await prisma.bookingIncident.findFirst({
+        where: { bookingId: booking.id, type: 'unserved' },
+      });
+      expect(incident).toBeTruthy();
+      expect(incident?.status).toBe('recovering');
+    } finally {
+      await prisma.bookingIncident.deleteMany({ where: { bookingId: booking.id } });
+      await prisma.notificationOutbox.deleteMany({ where: { bookingId: booking.id } });
+      await prisma.booking.delete({ where: { id: booking.id } });
+    }
+  }, 30_000);
+});
 
 let server: http.Server;
 let baseUrl = '';

@@ -114,6 +114,7 @@ function DateAndSlotPicker({
   onSelectSlot,
   loading,
   professionalNameFor,
+  onJoinWaitlist,
 }: {
   selectedDate: string;
   onSelectDate: (date: string) => void;
@@ -122,6 +123,7 @@ function DateAndSlotPicker({
   onSelectSlot: (slot: SlotRecord) => void;
   loading: boolean;
   professionalNameFor: ((proId: string) => string) | null;
+  onJoinWaitlist?: () => void;
 }) {
   const baseDate = useMemo(() => todayStr(), []);
   const days = useMemo(
@@ -156,9 +158,14 @@ function DateAndSlotPicker({
           <Loader2 className="h-4 w-4 animate-spin" /> Checking open slots…
         </div>
       ) : slots.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-          No open slots on this day. Try another date.
-        </p>
+        <div className="rounded-2xl border border-dashed border-border px-4 py-6 text-center">
+          <p className="text-sm text-muted-foreground">No open slots on this day. Try another date.</p>
+          {onJoinWaitlist && (
+            <Button variant="outline" size="sm" className="mt-3 rounded-full" onClick={onJoinWaitlist}>
+              Notify me when a slot opens
+            </Button>
+          )}
+        </div>
       ) : (
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
           {slots.map((slot) => (
@@ -857,6 +864,22 @@ export default function BookAppointment() {
                   : (proId) =>
                       (professionals.find((p) => p.id === proId)?.name || '').split(' ')[0]
               }
+              onJoinWaitlist={async () => {
+                if (!provider) return;
+                const email = window.prompt('Your email so we can notify you when a slot opens:');
+                if (!email || !email.trim()) return;
+                try {
+                  await bookingsApi.joinWaitlist({
+                    provider_id: provider.id,
+                    email: email.trim(),
+                    date_from: selectedDate,
+                    date_to: addDaysToDateStr(selectedDate, 7).dateStr,
+                  });
+                  toast.success("You're on the waitlist — we'll email you when a slot opens.");
+                } catch (err: any) {
+                  toast.error(err?.message || 'Could not join the waitlist');
+                }
+              }}
             />
             <div className="flex justify-between pt-2">
               <Button variant="ghost" className="rounded-full" onClick={() => setStep(1)}>

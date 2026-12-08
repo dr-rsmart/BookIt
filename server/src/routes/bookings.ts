@@ -22,6 +22,7 @@ import { validate, bulkBookingSchema, bookingCreateSchema, bookingAckSchema } fr
 import { normalizeIdempotencyKey, computeCustomerPrice } from '../bookingIntegrity.js';
 import { verifyBookingLink, bookingManagePath } from '../signedLinks.js';
 import { buildBookingEmailContext, formatDateHuman, formatTime12 } from '../bookingEmail.js';
+import { raiseIncident, notifyWaitlistForSlot } from '../recovery.js';
 import { notifyUser, enqueueNotificationTx, broadcastNotificationRow } from '../notifications.js';
 import { computeProviderReport, csvEscape } from '../report.js';
 import {
@@ -869,6 +870,127 @@ router.post('/ack-today', requireAuth, validate(bookingAckSchema), async (req, r
   }
 });
 
+// ── POST /api/bookings/:id/confirm — provider confirms attendance (>90% WS3) ──
+router.post('/:id/confirm', requireAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const b = await prisma.booking.findUnique({ where: { id } });
+    if (!b) return notFound(res, 'Booking');
+    if (!(await canManageProvider(req.authUser!, b.providerId))) {
+      return accessDenied(res, 'Only the business can confirm attendance.');
+    }
+    const updated = await prisma.booking.update({ where: { id }, data: { providerConfirmedAt: new Date() } });
+    await prisma.bookingIncident.updateMany({
+      where: { bookingId: id, type: 'provider_unconfirmed', status: { in: ['open', 'recovering'] } },
+      data: { status: 'resolved', resolvedAt: new Date() },
+    });
+    broadcastEvent('booking:updated', { booking: serializeBooking(updated) }, { providerId: b.providerId, customerId: b.customerId });
+    const ctx = buildBookingEmailContext(updated, 'customer', 'approved', { managePath: bookingManagePath(updated) });
+    void notifyUser({
+      userId: b.customerId,
+      email: b.customerEmail,
+      type: 'booking_provider_confirmed',
+      title: `Confirmed: ${b.providerName} is expecting you`,
+      body: ctx.body,
+      data: { bookingId: id, providerId: b.providerId, path: ctx.path, rows: ctx.rows, intro: 'The business has confirmed your appointment.', ctaLabel: ctx.ctaLabel },
+      redundant: true,
+    });
+    return res.json(serializeBooking(updated));
+  } catch (err) {
+    logger.error({ err }, '[bookings] Confirm error:');
+    return internalError(res, 'confirming attendance');
+  }
+});
+
+// ── POST /api/bookings/:id/arrived — provider marks customer served ──
+router.post('/:id/arrived', requireAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const b = await prisma.booking.findUnique({ where: { id } });
+    if (!b) return notFound(res, 'Booking');
+    if (!(await canManageProvider(req.authUser!, b.providerId))) {
+      return accessDenied(res, 'Only the business can mark arrival.');
+    }
+    const updated = await prisma.booking.update({ where: { id }, data: { arrivedAt: new Date() } });
+    await prisma.bookingIncident.updateMany({
+      where: { bookingId: id, type: 'unserved', status: { in: ['open', 'recovering'] } },
+      data: { status: 'resolved', resolvedAt: new Date() },
+    });
+    return res.json(serializeBooking(updated));
+  } catch (err) {
+    logger.error({ err }, '[bookings] Arrived error:');
+    return internalError(res, 'marking arrival');
+  }
+});
+
+// ── POST /api/bookings/:id/report-issue — customer reports a problem (>90% WS1) ──
+router.post('/:id/report-issue', optionalAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const b = await prisma.booking.findUnique({ where: { id } });
+    if (!b) return notFound(res, 'Booking');
+    const linkClaims = req.body?.token ? verifyBookingLink(req.body.token) : null;
+    const authUser = req.authUser;
+    const owns = authUser && (b.customerId === authUser.id || b.customerEmail.toLowerCase() === authUser.email.toLowerCase());
+    const manages = authUser ? await canManageProvider(authUser, b.providerId) : false;
+    if (!owns && !manages && !(linkClaims && linkClaims.bookingId === id)) {
+      return accessDenied(res, 'You cannot report on this booking.');
+    }
+    const detail = String(req.body?.detail || 'Customer reported a problem.').slice(0, 500);
+    await raiseIncident(b, 'customer_reported', detail);
+    return res.json({ success: true });
+  } catch (err) {
+    logger.error({ err }, '[bookings] Report-issue error:');
+    return internalError(res, 'reporting issue');
+  }
+});
+
+// ── POST /api/bookings/waitlist — join the waitlist (>90% WS6) ──
+router.post('/waitlist', optionalAuth, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const providerId = String(body.provider_id || '').trim();
+    const email = String(body.email || '').toLowerCase().trim();
+    const dateFrom = String(body.date_from || '').trim();
+    const dateTo = String(body.date_to || '').trim();
+    if (!providerId || !email || !dateFrom || !dateTo) {
+      return badRequest(res, 'provider_id, email, date_from and date_to are required.');
+    }
+    const entry = await prisma.slotWaitlist.create({
+      data: {
+        providerId,
+        serviceId: body.service_id ? String(body.service_id) : null,
+        email,
+        customerId: req.authUser?.id ?? null,
+        dateFrom,
+        dateTo,
+      },
+    });
+    return res.status(201).json({ success: true, id: entry.id });
+  } catch (err) {
+    logger.error({ err }, '[bookings] Waitlist error:');
+    return internalError(res, 'joining waitlist');
+  }
+});
+
+// ── GET /api/bookings/incidents — provider/master incident feed ──
+router.get('/incidents', requireAuth, async (req, res) => {
+  try {
+    const authUser = req.authUser!;
+    const where = authUser.role === 'master' ? {} : { providerId: authUser.providerId ?? '__none__' };
+    const items = await prisma.bookingIncident.findMany({
+      where,
+      orderBy: { detectedAt: 'desc' },
+      take: 100,
+      include: { booking: true },
+    });
+    return res.json({ items });
+  } catch (err) {
+    logger.error({ err }, '[bookings] Incidents error:');
+    return internalError(res, 'loading incidents');
+  }
+});
+
 // ── GET /api/bookings/resolve ──
 // P4′: resolves a booking via signed manage-link (no session) or session ownership.
 router.get('/resolve', optionalAuth, async (req, res) => {
@@ -993,6 +1115,18 @@ async function handleUpdateBooking(req: Request, res: Response) {
 
     if (newStatus === 'cancelled') {
       recordBookingCancelled();
+      if (existing.slotId) {
+        void notifyWaitlistForSlot({
+          id: existing.slotId,
+          providerId: existing.providerId,
+          serviceId: existing.serviceId,
+          date: existing.date,
+          startTime: existing.startTime,
+        });
+      }
+      if (isManager && (existing.status === 'confirmed' || existing.status === 'pending')) {
+        void raiseIncident(updated, 'provider_cancelled', 'Business cancelled the appointment.');
+      }
     }
 
     const beforeObj = serializeBooking(existing) as unknown as Record<string, unknown>;
@@ -1287,6 +1421,13 @@ router.post('/:id/reschedule', optionalAuth, async (req, res) => {
         },
         { providerId: existing.providerId, public: true },
       );
+      void notifyWaitlistForSlot({
+        id: existing.slotId,
+        providerId: existing.providerId,
+        serviceId: existing.serviceId,
+        date: existing.date,
+        startTime: existing.startTime,
+      });
     }
     if (customerNotification) {
       broadcastNotificationRow(customerNotification, {

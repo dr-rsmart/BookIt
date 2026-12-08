@@ -74,6 +74,22 @@ describe('computeCustomerPrice (server-side price authority)', () => {
   });
 });
 
+describe('add-on catalog authority (>90% WS5)', () => {
+  it('prices known add-ons from the server catalog, ignoring tampered client prices', () => {
+    const price = computeCustomerPrice(100, {
+      addons: [{ id: 'scalp_ritual', label: 'Tampered', price: 1 }],
+    });
+    expect(price?.toString()).toBe('280'); // 100 base + 180 catalog price
+  });
+
+  it('keeps the bounded client price for unknown add-on ids', () => {
+    const price = computeCustomerPrice(100, {
+      addons: [{ id: 'custom_unknown_addon', label: 'Custom', price: 40 }],
+    });
+    expect(price?.toString()).toBe('140');
+  });
+});
+
 describe('serializeBooking provider acknowledgment (P5a)', () => {
   const base = {
     id: 'bk_ack',

@@ -8,6 +8,7 @@
  */
 
 import { Prisma } from '@prisma/client';
+import { catalogAddonPrice } from './addonCatalog.js';
 
 const KEY_PATTERN = /^[A-Za-z0-9_-]{8,100}$/;
 
@@ -45,7 +46,10 @@ export function computeCustomerPrice(
     for (const entry of meta.addons) {
       if (entry && typeof entry === 'object') {
         const p = Number((entry as Record<string, unknown>).price);
-        if (Number.isFinite(p) && p > 0) addons += Math.min(p, MAX_ADDONS_TOTAL);
+        if (Number.isFinite(p) && p > 0) {
+          const trusted = catalogAddonPrice((entry as Record<string, unknown>).id, p);
+          addons += Math.min(trusted, MAX_ADDONS_TOTAL);
+        }
       }
     }
   }

@@ -5,7 +5,7 @@
  * auth guards, forced password change modal, Master Console, Simulator, and Audit Log.
  */
 
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, lazy, Suspense, type ReactNode } from 'react';
 import {
   BrowserRouter,
   Routes,
@@ -20,30 +20,32 @@ import AppLayout from './components/layout/AppLayout';
 import ErrorBoundary from './components/layout/ErrorBoundary';
 import ChangePasswordModal from './components/auth/ChangePasswordModal';
 
-import Browse from './pages/Browse';
-import ProviderDetail from './pages/ProviderDetail';
-import BookAppointment from './pages/BookAppointment';
-import MyBookings from './pages/MyBookings';
-import DashboardOverview from './pages/dashboard/DashboardOverview';
-import DashboardBookings from './pages/dashboard/DashboardBookings';
-import DashboardAvailability from './pages/dashboard/DashboardAvailability';
-import DashboardServices from './pages/dashboard/DashboardServices';
-import DashboardTeam from './pages/dashboard/DashboardTeam';
-import DashboardProfile from './pages/dashboard/DashboardProfile';
-import DashboardCalendar from './pages/dashboard/DashboardCalendar';
-import DashboardReports from './pages/dashboard/DashboardReports';
-import Login from './pages/Login';
-import Register from './pages/Register';
-import ForgotPassword from './pages/ForgotPassword';
-import Reschedule from './pages/Reschedule';
-import Profile from './pages/Profile';
-import AuditLog from './pages/AuditLog';
-import MasterConsole from './pages/MasterConsole';
-import Demo from './pages/Demo';
-import Privacy from './pages/Privacy';
-import Terms from './pages/Terms';
-import Support from './pages/Support';
-import NotFound from './pages/NotFound';
+// WS4 performance: route-level code-splitting keeps the initial bundle small
+// (critical for mid-range Android over patchy data). Each page loads on demand.
+const Browse = lazy(() => import('./pages/Browse'));
+const ProviderDetail = lazy(() => import('./pages/ProviderDetail'));
+const BookAppointment = lazy(() => import('./pages/BookAppointment'));
+const MyBookings = lazy(() => import('./pages/MyBookings'));
+const DashboardOverview = lazy(() => import('./pages/dashboard/DashboardOverview'));
+const DashboardBookings = lazy(() => import('./pages/dashboard/DashboardBookings'));
+const DashboardAvailability = lazy(() => import('./pages/dashboard/DashboardAvailability'));
+const DashboardServices = lazy(() => import('./pages/dashboard/DashboardServices'));
+const DashboardTeam = lazy(() => import('./pages/dashboard/DashboardTeam'));
+const DashboardProfile = lazy(() => import('./pages/dashboard/DashboardProfile'));
+const DashboardCalendar = lazy(() => import('./pages/dashboard/DashboardCalendar'));
+const DashboardReports = lazy(() => import('./pages/dashboard/DashboardReports'));
+const Login = lazy(() => import('./pages/Login'));
+const Register = lazy(() => import('./pages/Register'));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
+const Reschedule = lazy(() => import('./pages/Reschedule'));
+const Profile = lazy(() => import('./pages/Profile'));
+const AuditLog = lazy(() => import('./pages/AuditLog'));
+const MasterConsole = lazy(() => import('./pages/MasterConsole'));
+const Demo = lazy(() => import('./pages/Demo'));
+const Privacy = lazy(() => import('./pages/Privacy'));
+const Terms = lazy(() => import('./pages/Terms'));
+const Support = lazy(() => import('./pages/Support'));
+const NotFound = lazy(() => import('./pages/NotFound'));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -100,6 +102,13 @@ export default function App() {
           <BrowserRouter>
           <ScrollToTop />
           <Toaster position="top-right" richColors closeButton />
+          <Suspense
+            fallback={
+              <div className="flex min-h-[60vh] items-center justify-center">
+                <div className="h-8 w-8 animate-spin rounded-full border-4 border-secondary border-t-primary" />
+              </div>
+            }
+          >
           <Routes>
             {/* Standalone Auth Pages */}
             <Route path="/login" element={<Login />} />
@@ -241,6 +250,7 @@ export default function App() {
 
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </Suspense>
         </BrowserRouter>
       </AuthProvider>
     </ThemeProvider>

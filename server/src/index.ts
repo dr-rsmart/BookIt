@@ -40,6 +40,7 @@ import metricsRoutes from './routes/metrics.js';
 import supportRoutes from './routes/support.js';
 import reviewRoutes from './routes/reviews.js';
 import notificationRoutes from './routes/notifications.js';
+import trackingRoutes from './routes/tracking.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -165,6 +166,7 @@ apiRouter.use('/uploads', uploadRoutes);
 apiRouter.use('/support', supportRoutes);
 apiRouter.use('/reviews', reviewRoutes);
 apiRouter.use('/notifications', notificationRoutes);
+apiRouter.use('/track', trackingRoutes);
 
 app.use('/api', apiLimiter, apiRouter);
 app.use('/api/v1', apiLimiter, apiRouter);

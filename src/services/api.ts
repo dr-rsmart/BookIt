@@ -541,6 +541,27 @@ export const bookingsApi = {
       method: 'PATCH',
       body: JSON.stringify({ status: 'cancelled', token }),
     }),
+  confirmAttendance: (id: string) =>
+    request<BookingRecord>(`/bookings/${encodeURIComponent(id)}/confirm`, { method: 'POST' }),
+  markArrived: (id: string) =>
+    request<BookingRecord>(`/bookings/${encodeURIComponent(id)}/arrived`, { method: 'POST' }),
+  reportIssue: (id: string, data: { detail?: string; token?: string }) =>
+    request<{ success: boolean }>(`/bookings/${encodeURIComponent(id)}/report-issue`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  joinWaitlist: (data: {
+    provider_id: string;
+    email: string;
+    date_from: string;
+    date_to: string;
+    service_id?: string;
+  }) =>
+    request<{ success: boolean; id: string }>('/bookings/waitlist', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  listIncidents: () => request<{ items: unknown[] }>('/bookings/incidents'),
 };
 
 // ── Audit API ──

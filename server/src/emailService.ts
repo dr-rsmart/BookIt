@@ -344,7 +344,7 @@ function emailShell(title: string, inner: string): string {
 }
 
 /** Generic branded wrapper for any outbox notification, with optional CTA. */
-export function buildNotificationHtml(title: string, body: string, ctaUrl?: string): string {
+export function buildNotificationHtml(title: string, body: string, ctaUrl?: string, trackToken?: string): string {
   const paragraphs = String(body || '')
     .split('\n')
     .filter((p) => p.trim())
@@ -356,9 +356,12 @@ export function buildNotificationHtml(title: string, body: string, ctaUrl?: stri
   const cta = ctaUrl
     ? `<div style="text-align:center;margin:22px 0 6px;"><a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:13px 28px;background-color:#EE361C;color:#FFFFFF;font-weight:700;font-size:14px;text-decoration:none;border-radius:999px;">View in BookIt!</a></div>`
     : '';
+  const pixel = trackToken
+    ? `<img src="${config.publicWebUrl}/api/track/open/${trackToken}" width="1" height="1" alt="" style="display:none;" />`
+    : '';
   return emailShell(
     title,
-    `<h2 style="margin:0 0 14px;font-size:19px;color:#291822;">${escapeHtml(title)}</h2>${paragraphs}${cta}`,
+    `<h2 style="margin:0 0 14px;font-size:19px;color:#291822;">${escapeHtml(title)}</h2>${paragraphs}${cta}${pixel}`,
   );
 }
 
@@ -369,6 +372,7 @@ export function buildBookingEmailHtml(opts: {
   rows: Array<[string, string]>;
   ctaUrl?: string;
   ctaLabel?: string;
+  trackToken?: string;
 }): string {
   const rowsHtml = opts.rows
     .map(
@@ -382,7 +386,7 @@ export function buildBookingEmailHtml(opts: {
   const cta = opts.ctaUrl
     ? `<div style="text-align:center;margin:22px 0 6px;"><a href="${escapeHtml(opts.ctaUrl)}" style="display:inline-block;padding:13px 28px;background-color:#EE361C;color:#FFFFFF;font-weight:700;font-size:14px;text-decoration:none;border-radius:999px;">${escapeHtml(opts.ctaLabel || 'View in BookIt!')}</a></div>`
     : '';
-  const inner = `<h2 style="margin:0 0 12px;font-size:19px;color:#291822;">${escapeHtml(opts.title)}</h2>${intro}<div style="background-color:#FFF9F7;border:1px solid #F3DFD9;border-radius:12px;padding:8px 16px;"><table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">${rowsHtml}</table></div>${cta}`;
+  const inner = `<h2 style="margin:0 0 12px;font-size:19px;color:#291822;">${escapeHtml(opts.title)}</h2>${intro}<div style="background-color:#FFF9F7;border:1px solid #F3DFD9;border-radius:12px;padding:8px 16px;"><table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">${rowsHtml}</table></div>${cta}${opts.trackToken ? `<img src="${config.publicWebUrl}/api/track/open/${opts.trackToken}" width="1" height="1" alt="" style="display:none;" />` : ''}`;
   return emailShell(opts.title, inner);
 }
 

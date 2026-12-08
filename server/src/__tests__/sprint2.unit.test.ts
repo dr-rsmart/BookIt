@@ -6,6 +6,21 @@ import { describe, it, expect } from 'vitest';
 import { signBookingLink, verifyBookingLink, bookingLinkExpiry } from '../signedLinks.js';
 import { generateOtpCode, hashOtpCode, verifyOtpHash } from '../authOtp.js';
 import { OUTBOX_MAX_ATTEMPTS, OUTBOX_BACKOFF_MS } from '../notifications.js';
+import { signTrackingToken, verifyTrackingToken } from '../signedLinks.js';
+
+describe('notification tracking tokens (>90% WS2)', () => {
+  it('roundtrips a valid tracking token and rejects tampering', () => {
+    const token = signTrackingToken('notif_abc');
+    expect(verifyTrackingToken(token)).toBe('notif_abc');
+    expect(verifyTrackingToken('garbage')).toBeNull();
+    expect(verifyTrackingToken('')).toBeNull();
+    expect(verifyTrackingToken(null)).toBeNull();
+    const [payload, sig] = token.split('.');
+    expect(verifyTrackingToken(`${payload}.AAAA${sig.slice(4)}`)).toBeNull();
+    const forged = Buffer.from(JSON.stringify({ n: 'other', p: 'track' })).toString('base64url');
+    expect(verifyTrackingToken(`${forged}.${sig}`)).toBeNull();
+  });
+});
 
 describe('signed booking links', () => {
   it('roundtrips a valid manage link', () => {

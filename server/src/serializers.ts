@@ -324,11 +324,27 @@ export function serializeSlot(
 }
 
 export function serializeBooking(
-  b: Omit<Booking, 'metadata' | 'idempotencyKey' | 'providerAckAt' | 'escalatedAt'> & {
+  b: Omit<
+    Booking,
+    | 'metadata'
+    | 'idempotencyKey'
+    | 'providerAckAt'
+    | 'escalatedAt'
+    | 'secondReminderSentAt'
+    | 'providerConfirmedAt'
+    | 'arrivedAt'
+    | 'dayReminderSentAt'
+    | 'atRiskNotifiedAt'
+  > & {
     metadata?: unknown;
     idempotencyKey?: string | null;
     providerAckAt?: Date | null;
     escalatedAt?: Date | null;
+    secondReminderSentAt?: Date | null;
+    providerConfirmedAt?: Date | null;
+    arrivedAt?: Date | null;
+    dayReminderSentAt?: Date | null;
+    atRiskNotifiedAt?: Date | null;
   },
 ): BookingRecord {
   const rawMeta =
