@@ -26,7 +26,6 @@ Thumbs.db
 .playwright-google-profile/
 asc-api-key.json
 asc-api-key.p8
-google-services.json
 google-service-account.json
 *.aab
 *.ipa
@@ -36,3 +35,5 @@ play-console-*.png
 asc-review-message.txt
 private_keys/
 *.mobileprovision
+
+fcm-service-account.json
