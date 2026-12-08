@@ -245,13 +245,42 @@ describe('BookIt! API Integration', () => {
     // 1. Create a dedicated test slot
     const provRes = await fetch(`${baseUrl}/api/providers?status=published`);
     const provBody = (await provRes.json()) as any;
-    const provider = provBody.items[0];
-
-    const prosRes = await fetch(`${baseUrl}/api/professionals?provider_id=${provider.id}`);
-    const prosBody = (await prosRes.json()) as any;
-    const pro = prosBody.items[0];
+    // Pick a provider that actually has professionals + active services.
+    let provider: any;
+    let pro: any;
+    let service: any;
+    for (const p of provBody.items) {
+      const [prosRes, svcRes] = await Promise.all([
+        fetch(`${baseUrl}/api/professionals?provider_id=${p.id}`),
+        fetch(`${baseUrl}/api/services?provider_id=${p.id}&active=true`),
+      ]);
+      const pros = ((await prosRes.json()) as any).items;
+      const svcs = ((await svcRes.json()) as any).items;
+      if (pros?.length && svcs?.length) {
+        provider = p;
+        pro = pros[0];
+        service = svcs[0];
+        break;
+      }
+    }
+    expect(provider).toBeTruthy();
 
     const slotDate = '2026-12-15';
+    // Self-healing setup: clear residue from interrupted prior runs.
+    const staleSlot = await prisma.slot.findUnique({
+      where: {
+        providerId_professionalId_date_startTime: {
+          providerId: provider.id,
+          professionalId: pro.id,
+          date: slotDate,
+          startTime: '16:00',
+        },
+      },
+    });
+    if (staleSlot) {
+      await prisma.booking.deleteMany({ where: { slotId: staleSlot.id } });
+      await prisma.slot.delete({ where: { id: staleSlot.id } });
+    }
     const testSlot = await prisma.slot.create({
       data: {
         providerId: provider.id,
@@ -278,7 +307,8 @@ describe('BookIt! API Integration', () => {
     const bookPayload = {
       provider_id: provider.id,
       provider_name: provider.name,
-      service_name: 'Concurrent Check',
+      service_id: service.id,
+      service_name: service.name,
       slot_id: testSlot.id,
       date: slotDate,
       start_time: '16:00',
@@ -379,12 +409,42 @@ describe('BookIt! API Integration', () => {
     // 4. Create a test slot and book it as this customer
     const provRes = await fetch(`${baseUrl}/api/providers?status=published`);
     const provBody = (await provRes.json()) as any;
-    const provider = provBody.items[0];
-    const prosRes = await fetch(`${baseUrl}/api/professionals?provider_id=${provider.id}`);
-    const prosBody = (await prosRes.json()) as any;
-    const pro = prosBody.items[0];
+    // Pick a provider that actually has professionals + active services.
+    let provider: any;
+    let pro: any;
+    let service: any;
+    for (const p of provBody.items) {
+      const [prosRes, svcRes] = await Promise.all([
+        fetch(`${baseUrl}/api/professionals?provider_id=${p.id}`),
+        fetch(`${baseUrl}/api/services?provider_id=${p.id}&active=true`),
+      ]);
+      const pros = ((await prosRes.json()) as any).items;
+      const svcs = ((await svcRes.json()) as any).items;
+      if (pros?.length && svcs?.length) {
+        provider = p;
+        pro = pros[0];
+        service = svcs[0];
+        break;
+      }
+    }
+    expect(provider).toBeTruthy();
 
     const slotDate = '2026-12-20';
+    // Self-healing setup: clear residue from interrupted prior runs.
+    const staleSlot = await prisma.slot.findUnique({
+      where: {
+        providerId_professionalId_date_startTime: {
+          providerId: provider.id,
+          professionalId: pro.id,
+          date: slotDate,
+          startTime: '17:00',
+        },
+      },
+    });
+    if (staleSlot) {
+      await prisma.booking.deleteMany({ where: { slotId: staleSlot.id } });
+      await prisma.slot.delete({ where: { id: staleSlot.id } });
+    }
     const erasureSlot = await prisma.slot.create({
       data: {
         providerId: provider.id,
@@ -405,7 +465,8 @@ describe('BookIt! API Integration', () => {
       body: JSON.stringify({
         provider_id: provider.id,
         provider_name: provider.name,
-        service_name: 'Erasure Slot Test',
+        service_id: service.id,
+        service_name: service.name,
         slot_id: erasureSlot.id,
         date: slotDate,
         start_time: '17:00',
@@ -640,14 +701,51 @@ describe('BookIt! API Integration', () => {
     expect(patchedProv.require_booking_approval).toBe(true);
     expect(patchedProv.reminder_minutes_before).toBe(60);
 
+    // P1 contract: customer bookings require a real slot + service.
+    const approvalProsRes = await fetch(`${baseUrl}/api/professionals?provider_id=${provider.id}`);
+    const approvalPro = ((await approvalProsRes.json()) as any).items[0];
+    const approvalSvcRes = await fetch(
+      `${baseUrl}/api/services?provider_id=${provider.id}&active=true`,
+    );
+    const approvalService = ((await approvalSvcRes.json()) as any).items[0];
+    const approvalSlotDate = '2026-12-23';
+    const staleApprovalSlot = await prisma.slot.findUnique({
+      where: {
+        providerId_professionalId_date_startTime: {
+          providerId: provider.id,
+          professionalId: approvalPro.id,
+          date: approvalSlotDate,
+          startTime: '14:00',
+        },
+      },
+    });
+    if (staleApprovalSlot) {
+      await prisma.booking.deleteMany({ where: { slotId: staleApprovalSlot.id } });
+      await prisma.slot.delete({ where: { id: staleApprovalSlot.id } });
+    }
+    const approvalSlot = await prisma.slot.create({
+      data: {
+        providerId: provider.id,
+        professionalId: approvalPro.id,
+        date: approvalSlotDate,
+        startTime: '14:00',
+        endTime: '14:30',
+        status: 'open',
+      },
+    });
+
     const custBookRes = await fetch(`${baseUrl}/api/bookings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${custToken}` },
       body: JSON.stringify({
         provider_id: provider.id,
         provider_name: provider.name,
-        service_name: 'General Consultation',
-        date: '2026-12-23',
+        service_id: approvalService.id,
+        service_name: approvalService.name,
+        slot_id: approvalSlot.id,
+        customer_name: 'Sipho Ndlovu',
+        customer_email: 'sipho@bookit.com',
+        date: approvalSlotDate,
         start_time: '14:00',
         end_time: '14:30',
         price: 650,
@@ -677,6 +775,10 @@ describe('BookIt! API Integration', () => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
       body: JSON.stringify({ status: 'completed' }),
     });
+
+    // Release the fixture slot (the review flow below only needs the booking).
+    await prisma.booking.update({ where: { id: pendingBooking.id }, data: { slotId: null } });
+    await prisma.slot.deleteMany({ where: { id: approvalSlot.id } });
 
     const revRes = await fetch(`${baseUrl}/api/reviews`, {
       method: 'POST',

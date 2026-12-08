@@ -5,11 +5,13 @@
  * email (Resend HTTP API via RESEND_API_KEY) and Expo push notifications.
  */
 
+import type { Prisma } from '@prisma/client';
 import prisma from './prisma.js';
 import { logger } from './logger.js';
 import { broadcastEvent } from './sse.js';
 import config from './config.js';
 import { deliverWebPush } from './webPush.js';
+import { deliverEmail, buildNotificationHtml } from './emailService.js';
 import { recordPushSent, recordPushFailed, recordPushTokensDeactivated } from './metrics.js';
 
 export interface NotifyInput {
@@ -61,26 +63,16 @@ async function resolveRecipients(input: NotifyInput): Promise<Recipient[]> {
   return input.email ? [{ userId: null, email: input.email }] : [];
 }
 
-async function sendEmail(to: string, subject: string, text: string): Promise<boolean> {
-  if (!config.resendApiKey) return false;
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.resendApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ from: config.notifyEmailFrom, to: [to], subject, text }),
-    });
-    if (!res.ok) {
-      logger.warn({ status: res.status }, '[notify] Email delivery rejected');
-      return false;
-    }
-    return true;
-  } catch (err) {
-    logger.warn({ err }, '[notify] Email delivery failed');
-    return false;
-  }
+export async function sendEmail(
+  to: string,
+  subject: string,
+  text: string,
+  replyTo?: string,
+  html?: string,
+): Promise<boolean> {
+  // ctp-now parity ladder: Resend first, raw-socket SMTP fallback second.
+  const result = await deliverEmail({ to, subject, text, html, replyTo });
+  return result.delivered;
 }
 
 async function sendExpoPush(
@@ -111,6 +103,7 @@ async function sendExpoPush(
         const res = await fetch('https://exp.host/--/api/v2/push/send', {
           method: 'POST',
           headers,
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify(
             chunk.map((t) => ({ to: t.token, sound: 'default', title, body, data })),
           ),
@@ -155,66 +148,210 @@ async function sendExpoPush(
   }
 }
 
+export interface NotificationTxInput {
+  userId?: string | null;
+  providerId?: string | null;
+  email?: string | null;
+  type: string;
+  title: string;
+  body?: string;
+  data?: Record<string, unknown>;
+  sendEmail?: boolean;
+  sendPush?: boolean;
+}
+
+/**
+ * P4′ crash-safe enqueue: creates the in-app notification row AND its outbox
+ * delivery job inside the CALLER's transaction — booking + notification commit
+ * together, so a crash can never lose the confirmation.
+ */
+export async function enqueueNotificationTx(
+  tx: Prisma.TransactionClient,
+  input: NotificationTxInput,
+) {
+  const body = input.body || '';
+  const data = input.data || {};
+  const bookingId = typeof data.bookingId === 'string' ? data.bookingId : null;
+  const created = await tx.notification.create({
+    data: {
+      userId: input.userId ?? null,
+      providerId: input.providerId ?? null,
+      email: input.email ?? null,
+      type: input.type,
+      title: input.title,
+      body,
+      data: data as object,
+    },
+  });
+  await tx.notificationOutbox.create({
+    data: {
+      notificationId: created.id,
+      bookingId,
+      userId: input.userId ?? null,
+      providerId: input.providerId ?? null,
+      email: input.email ?? null,
+      type: input.type,
+      title: input.title,
+      body,
+      data: data as object,
+      skipPush: input.sendPush === false,
+      skipEmail: input.sendEmail === false,
+    },
+  });
+  return created;
+}
+
+/** Post-commit SSE fan-out for a row created via enqueueNotificationTx. */
+export function broadcastNotificationRow(
+  row: {
+    id: string;
+    userId: string | null;
+    providerId: string | null;
+    type: string;
+    title: string;
+    body: string;
+    createdAt: Date;
+  },
+  data: Record<string, unknown>,
+): void {
+  broadcastEvent(
+    'notification:created',
+    {
+      notification: {
+        id: row.id,
+        user_id: row.userId,
+        provider_id: row.providerId,
+        type: row.type,
+        title: row.title,
+        body: row.body,
+        data,
+        read_at: null,
+        created_date: row.createdAt.toISOString(),
+      },
+    },
+    { customerId: row.userId, providerId: row.userId ? null : row.providerId },
+  );
+}
+
 export async function notifyUser(input: NotifyInput): Promise<void> {
   try {
     const recipients = await resolveRecipients(input);
-    const body = input.body || '';
     const data = input.data || {};
     for (const r of recipients) {
-      const row = await prisma.notification.create({
-        data: {
-          userId: r.userId,
-          providerId: input.providerId ?? null,
-          email: r.email,
-          type: input.type,
-          title: input.title,
-          body,
-          data: data as object,
-        },
-      });
-      broadcastEvent(
-        'notification:created',
-        {
-          notification: {
-            id: row.id,
-            user_id: r.userId,
-            provider_id: row.providerId,
-            type: row.type,
-            title: row.title,
-            body: row.body,
-            data,
-            read_at: null,
-            created_date: row.createdAt.toISOString(),
-          },
-        },
-        { customerId: r.userId, providerId: r.userId ? null : input.providerId },
+      const row = await prisma.$transaction((tx) =>
+        enqueueNotificationTx(tx, { ...input, userId: r.userId, email: r.email }),
       );
-      // Browser Web Push — independent, best-effort (TimeTrack parity).
-      if (input.sendPush !== false && (r.userId || r.email)) {
-        void deliverWebPush(
-          { userId: r.userId, email: r.userId ? null : r.email },
-          input.title,
-          body,
-          data,
-        ).catch((err) => logger.warn({ err }, '[notify] Web push fan-out failed'));
-      }
-      const emailOk =
-        input.sendEmail !== false && r.email ? await sendEmail(r.email, input.title, body) : false;
-      const pushOk =
-        input.sendPush !== false && r.userId
-          ? await sendExpoPush(r.userId, input.title, body, data)
-          : false;
-      if (emailOk || pushOk) {
-        await prisma.notification.update({
-          where: { id: row.id },
-          data: {
-            emailSentAt: emailOk ? new Date() : null,
-            pushSentAt: pushOk ? new Date() : null,
-          },
-        });
-      }
+      broadcastNotificationRow(row, data);
     }
   } catch (err) {
     logger.warn({ err }, '[notify] Notification pipeline warning');
+  }
+}
+
+// ── P4′ Outbox worker: capability-first push→email ladder with backoff ──
+
+export const OUTBOX_MAX_ATTEMPTS = 4;
+export const OUTBOX_BACKOFF_MS = [120_000, 600_000, 1_800_000];
+
+async function deliverOutboxJob(job: {
+  userId: string | null;
+  email: string | null;
+  title: string;
+  body: string;
+  data: unknown;
+  skipPush: boolean;
+  skipEmail: boolean;
+}): Promise<string | null> {
+  const data = (job.data && typeof job.data === 'object' ? job.data : {}) as Record<
+    string,
+    unknown
+  >;
+  let pushOk = false;
+  if (!job.skipPush) {
+    if (job.userId) {
+      // Capability check first: no active tokens/subscriptions → skip push entirely.
+      const [expoCapable, webCapable] = await Promise.all([
+        prisma.pushToken.findFirst({
+          where: { userId: job.userId, isActive: true },
+          select: { id: true },
+        }),
+        prisma.webPushSubscription.findFirst({
+          where: { userId: job.userId, isActive: true },
+          select: { id: true },
+        }),
+      ]);
+      if (expoCapable) {
+        pushOk = (await sendExpoPush(job.userId, job.title, job.body, data)) || pushOk;
+      }
+      if (webCapable) {
+        pushOk = (await deliverWebPush({ userId: job.userId }, job.title, job.body, data)) || pushOk;
+      }
+    } else if (job.email) {
+      const webCapable = await prisma.webPushSubscription.findFirst({
+        where: { email: job.email, isActive: true },
+        select: { id: true },
+      });
+      if (webCapable) {
+        pushOk = await deliverWebPush({ email: job.email }, job.title, job.body, data);
+      }
+    }
+  }
+  if (pushOk) return 'push';
+  if (!job.skipEmail && job.email) {
+    const path = typeof data.path === 'string' ? data.path : null;
+    const ctaUrl = path ? `${config.publicWebUrl}${path}` : undefined;
+    const html = buildNotificationHtml(job.title, job.body, ctaUrl);
+    const emailOk = await sendEmail(job.email, job.title, job.body, undefined, html);
+    if (emailOk) return 'email';
+  }
+  return null;
+}
+
+/** Claims due outbox jobs and delivers them; backs off failures, dead-letters after max attempts. */
+export async function runOutboxTick(): Promise<void> {
+  const jobs = await prisma.notificationOutbox.findMany({
+    where: { status: 'pending', nextAttemptAt: { lte: new Date() } },
+    orderBy: { nextAttemptAt: 'asc' },
+    take: 50,
+  });
+  for (const job of jobs) {
+    let via: string | null = null;
+    let failure = 'all channels failed';
+    try {
+      via = await deliverOutboxJob(job);
+    } catch (err) {
+      failure = err instanceof Error ? err.message.slice(0, 300) : 'delivery error';
+      logger.warn({ err, jobId: job.id }, '[outbox] Delivery attempt errored');
+    }
+    const attempts = job.attempts + 1;
+    if (via) {
+      await prisma.notificationOutbox.update({
+        where: { id: job.id },
+        data: { status: 'delivered', deliveredVia: via, attempts, lastError: null },
+      });
+      if (job.notificationId) {
+        await prisma.notification
+          .update({
+            where: { id: job.notificationId },
+            data: via === 'push' ? { pushSentAt: new Date() } : { emailSentAt: new Date() },
+          })
+          .catch(() => undefined);
+      }
+    } else if (attempts >= OUTBOX_MAX_ATTEMPTS) {
+      await prisma.notificationOutbox.update({
+        where: { id: job.id },
+        data: { status: 'dead', attempts, lastError: failure },
+      });
+      logger.warn({ jobId: job.id, type: job.type }, '[outbox] Job dead-lettered after max attempts');
+    } else {
+      await prisma.notificationOutbox.update({
+        where: { id: job.id },
+        data: {
+          attempts,
+          nextAttemptAt: new Date(Date.now() + OUTBOX_BACKOFF_MS[attempts - 1]),
+          lastError: failure,
+        },
+      });
+    }
   }
 }

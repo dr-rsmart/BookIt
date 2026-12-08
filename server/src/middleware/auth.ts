@@ -24,6 +24,8 @@ export interface AuthTokenPayload {
   originalUserId?: string;
   originalEmail?: string;
   demoEmail?: string;
+  exp?: number;
+  iat?: number;
 }
 
 declare global {
@@ -34,8 +36,20 @@ declare global {
   }
 }
 
+export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const REFRESH_THRESHOLD_MS = 24 * 60 * 60 * 1000;
+
 export function signToken(payload: AuthTokenPayload): string {
-  return jwt.sign(payload, config.jwtSecret);
+  // Strip any inherited exp/iat so re-signing a decoded payload never conflicts
+  // with the expiresIn option (jsonwebtoken rejects payload-level exp + option).
+  const { exp: _exp, iat: _iat, ...claims } = payload;
+  return jwt.sign(claims, config.jwtSecret, { expiresIn: SESSION_TTL_SECONDS });
+}
+
+/** True when a verified token is legacy (no exp claim) or within 24h of expiry. */
+export function shouldRefreshToken(decoded: AuthTokenPayload): boolean {
+  if (typeof decoded.exp !== 'number') return true;
+  return decoded.exp * 1000 - Date.now() < REFRESH_THRESHOLD_MS;
 }
 
 export function verifyToken(token: string): AuthTokenPayload | null {

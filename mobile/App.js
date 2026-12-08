@@ -101,12 +101,18 @@ const ALLOWED_NOTIFY_TYPES = new Set([
   'booking_new',
   'booking_series_confirmed',
   'booking_cancelled_by_customer',
+  'booking_rescheduled',
+  'booking_rescheduled_by_customer',
+  'booking_unacked',
   'review_created',
 ]);
 
 const NOTIFY_DEEP_LINK_ROOTS = new Set(['/', '/my-bookings', '/dashboard', '/profile']);
 
 function deepLinkForNotification(data) {
+  const p = data && typeof data.path === 'string' ? data.path : '';
+  const pRoot = p.split('?')[0];
+  if (p && (NOTIFY_DEEP_LINK_ROOTS.has(pRoot) || pRoot.startsWith('/r/'))) return p;
   const type = data && typeof data.type === 'string' ? data.type : '';
   if (
     type === 'booking_reminder' ||
@@ -128,7 +134,7 @@ const webviewBridgeRef = { current: null };
 
 function navigateWebviewTo(path) {
   const root = path.split('?')[0];
-  if (!NOTIFY_DEEP_LINK_ROOTS.has(root)) return;
+  if (!NOTIFY_DEEP_LINK_ROOTS.has(root) && !root.startsWith('/r/')) return;
   if (!webviewBridgeRef.current) return;
   webviewBridgeRef.current.injectJavaScript(`
     try {

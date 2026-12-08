@@ -58,6 +58,7 @@ model User {
   providerId          String?
   resetTokenHash      String?
   resetTokenExpiresAt DateTime?
+  emailVerifiedAt     DateTime?
   isBlocked           Boolean   @default(false)
   blockedReason       String?   @default("")
   createdAt           DateTime  @default(now())
@@ -220,6 +221,9 @@ model Booking {
   metadata         Json?         @default("{}")
   status           BookingStatus @default(confirmed)
   reminderSentAt   DateTime?
+  idempotencyKey   String?       @unique
+  providerAckAt    DateTime?
+  escalatedAt      DateTime?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
@@ -376,4 +380,44 @@ model WebPushSubscription {
 
   @@index([userId, isActive])
   @@index([providerId, isActive])
+}
+
+// Sprint 2 (P3′): email OTP challenges — hashed codes, expiry, attempt & rate caps.
+model EmailOtpChallenge {
+  id         String    @id @default(cuid())
+  email      String
+  codeHash   String
+  purpose    String    @default("booking")
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([email, createdAt])
+}
+
+// Sprint 2 (P4′): durable external-delivery jobs — push→email ladder with retries.
+model NotificationOutbox {
+  id             String   @id @default(cuid())
+  notificationId String?
+  bookingId      String?
+  userId         String?
+  providerId     String?
+  email          String?
+  type           String
+  title          String
+  body           String   @default("")
+  data           Json?    @default("{}")
+  skipPush       Boolean  @default(false)
+  skipEmail      Boolean  @default(false)
+  status         String   @default("pending")
+  attempts       Int      @default(0)
+  nextAttemptAt  DateTime @default(now())
+  deliveredVia   String?
+  lastError      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([bookingId])
 }

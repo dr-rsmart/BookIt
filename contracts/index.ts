@@ -260,6 +260,7 @@ export interface BookingRecord {
   metadata?: BookingMetadata;
   status: BookingStatus;
   reminder_sent_at: string | null;
+  provider_ack_at?: string | null;
   created_date: string;
   updated_date: string;
 }

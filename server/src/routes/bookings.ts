@@ -9,7 +9,7 @@ import { Router, type Request, type Response } from 'express';
 import { Prisma } from '@prisma/client';
 import prisma from '../prisma.js';
 import { logger } from '../logger.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { serializeBooking } from '../serializers.js';
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
 import { broadcastEvent } from '../sse.js';
@@ -18,8 +18,10 @@ import { isSlotExpiredByCutoff } from '../overlap.js';
 import { recordBookingCreated, recordBookingCancelled } from '../metrics.js';
 import { canManageProvider, canMutateBooking, isBusinessStaff } from '../tenantPolicy.js';
 import { parsePagination, setPageHeaders } from '../pagination.js';
-import { validate, bulkBookingSchema } from '../validation.js';
-import { notifyUser } from '../notifications.js';
+import { validate, bulkBookingSchema, bookingCreateSchema, bookingAckSchema } from '../validation.js';
+import { normalizeIdempotencyKey, computeCustomerPrice } from '../bookingIntegrity.js';
+import { verifyBookingLink, bookingManagePath } from '../signedLinks.js';
+import { notifyUser, enqueueNotificationTx, broadcastNotificationRow } from '../notifications.js';
 import { computeProviderReport, csvEscape } from '../report.js';
 import {
   badRequest,
@@ -27,6 +29,7 @@ import {
   accessDenied,
   conflictError,
   internalError,
+  unauthorized,
 } from '../errorResponse.js';
 
 const router = Router();
@@ -287,18 +290,20 @@ router.get('/', requireAuth, async (req, res) => {
 
 // ── POST /api/bookings ──
 // Atomic reservation: verifies slot is open, creates Booking, marks Slot booked.
-router.post('/', requireAuth, async (req, res) => {
+router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) => {
+  // P1: hoisted so the catch block can replay on unique-violation races.
+  let idempotencyKey: string | null = null;
   try {
     const authUser = req.authUser!;
     const body = req.body || {};
 
     const providerId = String(body.provider_id || body.providerId || '').trim();
     const slotId = body.slot_id || body.slotId || null;
-    const serviceId = body.service_id || body.serviceId || null;
-    const professionalId = body.professional_id || body.professionalId || null;
-    const date = String(body.date || '').trim();
-    const startTime = String(body.start_time || body.startTime || '').trim();
-    const endTime = String(body.end_time || body.endTime || '').trim();
+    let serviceId = body.service_id || body.serviceId || null;
+    let professionalId = body.professional_id || body.professionalId || null;
+    let date = String(body.date || '').trim();
+    let startTime = String(body.start_time || body.startTime || '').trim();
+    let endTime = String(body.end_time || body.endTime || '').trim();
 
     if (!providerId || !date || !startTime || !endTime) {
       return badRequest(res, 'Provider, date, start time, and end time are required.');
@@ -317,6 +322,29 @@ router.post('/', requireAuth, async (req, res) => {
     }
 
     const isManager = await canManageProvider(authUser, providerId);
+
+    // P1: intent-time idempotency key — network retries replay the original booking.
+    idempotencyKey = normalizeIdempotencyKey(
+      req.headers['idempotency-key'] ?? body.idempotency_key,
+    );
+
+    // P1: customer bookings must claim a real slot for a real service —
+    // closes the slotless/custom-time availability bypass.
+    if (!isManager) {
+      if (!slotId) return badRequest(res, 'Please select an available time slot.');
+      if (!serviceId) return badRequest(res, 'Please select a service.');
+    }
+
+    if (idempotencyKey) {
+      const prior = await prisma.booking.findUnique({ where: { idempotencyKey } });
+      if (prior) {
+        const ownsPrior =
+          prior.customerId === authUser.id ||
+          (await canManageProvider(authUser, prior.providerId));
+        if (ownsPrior) return res.status(200).json(serializeBooking(prior));
+        return conflictError(res, 'This booking key has already been used.');
+      }
+    }
     const isManualMeta = Boolean(
       body.is_manual ||
         body.isManual ||
@@ -350,20 +378,40 @@ router.post('/', requireAuth, async (req, res) => {
       }
     }
 
-    const rawPrice = body.price;
-    const price =
-      rawPrice === null || rawPrice === undefined || rawPrice === ''
-        ? null
-        : new Prisma.Decimal(Number(rawPrice));
+    // P1: managers keep manual pricing; customer prices are computed server-side
+    // from the authoritative Service record + re-summed add-ons (client price ignored).
+    let price: Prisma.Decimal | null;
+    if (isManager) {
+      const rawPrice = body.price;
+      price =
+        rawPrice === null || rawPrice === undefined || rawPrice === ''
+          ? null
+          : new Prisma.Decimal(Number(rawPrice));
+    } else {
+      const targetSlotPre = await prisma.slot.findUnique({ where: { id: String(slotId) } });
+      if (!targetSlotPre || targetSlotPre.providerId !== providerId) {
+        return notFound(res, 'Time slot');
+      }
+      const authoritativeServiceId = String(targetSlotPre.serviceId || serviceId);
+      const service = await prisma.service.findUnique({
+        where: { id: authoritativeServiceId },
+      });
+      if (!service || service.providerId !== providerId || !service.active) {
+        return badRequest(res, 'The selected service is not available at this business.');
+      }
+      serviceId = service.id;
+      price = computeCustomerPrice(service.price, body.metadata);
+    }
 
     const { dateStr: nowDateStr, timeStr: nowTimeStr } = businessNow();
 
-    const created = await prisma.$transaction(async (tx) => {
+    const { booking: created, customerNotification } = await prisma.$transaction(async (tx) => {
       let resolvedSlotId: string | null = slotId ? String(slotId) : null;
+      let authoritativeProName: string | null = null;
 
       if (resolvedSlotId) {
         const targetSlot = await tx.slot.findUnique({ where: { id: resolvedSlotId } });
-        if (!targetSlot) {
+        if (!targetSlot || targetSlot.providerId !== providerId) {
           throw Object.assign(new Error('Selected time slot no longer exists.'), {
             status: 404,
             code: 'NOT_FOUND',
@@ -408,8 +456,23 @@ router.post('/', requireAuth, async (req, res) => {
             { status: 409, code: 'CONFLICT' },
           );
         }
-      } else if (professionalId) {
-        // If a manual booking is created at a custom time that matches an open slot, claim it automatically
+
+        // P1: the claimed slot is authoritative for customer bookings — date,
+        // time, professional and service come from the slot, not the client body.
+        if (!isManager) {
+          date = targetSlot.date;
+          startTime = targetSlot.startTime;
+          endTime = targetSlot.endTime;
+          professionalId = targetSlot.professionalId;
+          if (targetSlot.serviceId) serviceId = targetSlot.serviceId;
+          const pro = await tx.professional.findUnique({
+            where: { id: targetSlot.professionalId },
+            select: { name: true },
+          });
+          authoritativeProName = pro?.name ?? null;
+        }
+      } else if (professionalId && isManager) {
+        // Manual bookings at a custom time that matches an open slot claim it automatically
         const matchingOpenSlot = await tx.slot.findFirst({
           where: {
             providerId,
@@ -437,11 +500,13 @@ router.post('/', requireAuth, async (req, res) => {
           serviceId: serviceId ? String(serviceId) : null,
           serviceName: String(body.service_name || body.serviceName || 'Appointment'),
           professionalId: professionalId ? String(professionalId) : null,
-          professionalName:
-            body.professional_name || body.professionalName
+          professionalName: !isManager
+            ? authoritativeProName
+            : body.professional_name || body.professionalName
               ? String(body.professional_name || body.professionalName)
               : null,
           slotId: resolvedSlotId,
+          idempotencyKey,
           customerId: effectiveCustomerId,
           customerName: effectiveCustomerName,
           customerEmail: effectiveCustomerEmail,
@@ -474,7 +539,31 @@ router.post('/', requireAuth, async (req, res) => {
         });
       }
 
-      return booking;
+      // P4′ crash-safe: the customer confirmation commits WITH the booking.
+      const customerNotification =
+        effectiveCustomerId || effectiveCustomerEmail
+          ? await enqueueNotificationTx(tx, {
+              userId: effectiveCustomerId,
+              email: effectiveCustomerEmail,
+              type: booking.status === 'pending' ? 'booking_pending' : 'booking_confirmed',
+              title:
+                booking.status === 'pending'
+                  ? `Booking request sent to ${booking.providerName}`
+                  : `Booking confirmed at ${booking.providerName}`,
+              body:
+                booking.status === 'pending'
+                  ? `Your request for ${booking.serviceName} on ${booking.date} at ${booking.startTime} is awaiting business approval.`
+                  : `You're booked for ${booking.serviceName} on ${booking.date} at ${booking.startTime}.`,
+              data: {
+                bookingId: booking.id,
+                providerId: booking.providerId,
+                status: booking.status,
+                path: bookingManagePath(booking),
+              },
+            })
+          : null;
+
+      return { booking, customerNotification };
     });
 
     recordBookingCreated();
@@ -516,20 +605,14 @@ router.post('/', requireAuth, async (req, res) => {
       );
     }
 
-    void notifyUser({
-      userId: created.customerId,
-      email: created.customerEmail,
-      type: created.status === 'pending' ? 'booking_pending' : 'booking_confirmed',
-      title:
-        created.status === 'pending'
-          ? `Booking request sent to ${created.providerName}`
-          : `Booking confirmed at ${created.providerName}`,
-      body:
-        created.status === 'pending'
-          ? `Your request for ${created.serviceName} on ${created.date} at ${created.startTime} is awaiting business approval.`
-          : `You're booked for ${created.serviceName} on ${created.date} at ${created.startTime}.`,
-      data: { bookingId: created.id, providerId: created.providerId, status: created.status },
-    });
+    if (customerNotification) {
+      broadcastNotificationRow(customerNotification, {
+        bookingId: created.id,
+        providerId: created.providerId,
+        status: created.status,
+        path: bookingManagePath(created),
+      });
+    }
 
     if (!isManager) {
       void notifyUser({
@@ -546,6 +629,18 @@ router.post('/', requireAuth, async (req, res) => {
 
     return res.status(201).json(serialized);
   } catch (err: any) {
+    // P1: unique violation on the idempotency key = concurrent duplicate submit;
+    // replay the winning booking instead of creating a second one.
+    if (
+      idempotencyKey &&
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === 'P2002'
+    ) {
+      const replay = await prisma.booking
+        .findUnique({ where: { idempotencyKey } })
+        .catch(() => null);
+      if (replay) return res.status(200).json(serializeBooking(replay));
+    }
     if (err?.status === 409) {
       return conflictError(res, err.message);
     }
@@ -701,10 +796,70 @@ router.post('/bulk', requireAuth, validate(bulkBookingSchema), async (req, res) 
   }
 });
 
+// ── POST /api/bookings/ack-today ──
+// P5a: implicit provider acknowledgment — opening the Today board marks the
+// day's pending/confirmed bookings as seen. Feeds the no-show guard in cron.
+router.post('/ack-today', requireAuth, validate(bookingAckSchema), async (req, res) => {
+  try {
+    const authUser = req.authUser!;
+    const providerId = String(req.body.provider_id);
+    if (!(await canManageProvider(authUser, providerId))) {
+      return accessDenied(res, 'You do not have permission to acknowledge bookings for this business.');
+    }
+    const { dateStr: today } = businessNow();
+    const result = await prisma.booking.updateMany({
+      where: {
+        providerId,
+        date: today,
+        status: { in: ['pending', 'confirmed'] },
+        providerAckAt: null,
+      },
+      data: { providerAckAt: new Date() },
+    });
+    return res.json({ success: true, acked: result.count });
+  } catch (err) {
+    logger.error({ err }, '[bookings] Ack-today error:');
+    return internalError(res, "acknowledging today's bookings");
+  }
+});
+
+// ── GET /api/bookings/resolve ──
+// P4′: resolves a booking via signed manage-link (no session) or session ownership.
+router.get('/resolve', optionalAuth, async (req, res) => {
+  try {
+    const token = req.query.token ? String(req.query.token) : null;
+    const bookingId = req.query.booking_id ? String(req.query.booking_id) : null;
+
+    let booking = null;
+    if (token) {
+      const claims = verifyBookingLink(token);
+      if (!claims) return unauthorized(res, 'This link is invalid or has expired.');
+      booking = await prisma.booking.findUnique({ where: { id: claims.bookingId } });
+    } else if (bookingId) {
+      if (!req.authUser) return unauthorized(res);
+      const candidate = await prisma.booking.findUnique({ where: { id: bookingId } });
+      if (candidate) {
+        const owns =
+          candidate.customerId === req.authUser.id ||
+          candidate.customerEmail.toLowerCase() === req.authUser.email.toLowerCase() ||
+          (await canManageProvider(req.authUser, candidate.providerId));
+        if (owns) booking = candidate;
+      }
+    } else {
+      return badRequest(res, 'A token or booking_id is required.');
+    }
+    if (!booking) return notFound(res, 'Booking');
+    return res.json({ booking: serializeBooking(booking) });
+  } catch (err) {
+    logger.error({ err }, '[bookings] Resolve error:');
+    return internalError(res, 'resolving booking link');
+  }
+});
+
 // ── PUT & PATCH /api/bookings/:id ──
 async function handleUpdateBooking(req: Request, res: Response) {
   try {
-    const authUser = req.authUser!;
+    const authUser = req.authUser;
     const id = String(req.params.id);
     const existing = await prisma.booking.findUnique({ where: { id } });
     if (!existing) return notFound(res, 'Booking');
@@ -718,12 +873,26 @@ async function handleUpdateBooking(req: Request, res: Response) {
       | 'no_show'
       | undefined;
 
-    const permission = await canMutateBooking(authUser, existing, newStatus);
+    // P4′: a valid signed manage-link may cancel without a login session.
+    const linkClaims = !authUser && body.token ? verifyBookingLink(body.token) : null;
+    if (!authUser && !linkClaims) return unauthorized(res);
+    if (linkClaims) {
+      if (linkClaims.bookingId !== id) {
+        return accessDenied(res, 'This link does not match the booking.');
+      }
+      if (newStatus !== 'cancelled') {
+        return accessDenied(res, 'Signed links may only cancel. Use reschedule to change the time.');
+      }
+    }
+
+    const permission = authUser
+      ? await canMutateBooking(authUser, existing, newStatus)
+      : { allowed: true as const };
     if (!permission.allowed) {
       return accessDenied(res, permission.reason || 'Access denied.');
     }
 
-    const isManager = await canManageProvider(authUser, existing.providerId);
+    const isManager = authUser ? await canManageProvider(authUser, existing.providerId) : false;
 
     const updated = await prisma.$transaction(async (tx) => {
       const data: Prisma.BookingUpdateInput = {};
@@ -787,9 +956,9 @@ async function handleUpdateBooking(req: Request, res: Response) {
       entity: 'Booking',
       entityId: updated.id,
       action: newStatus ? `status_${newStatus}` : 'update',
-      actorId: authUser.id,
-      actorEmail: authUser.email,
-      actorRole: authUser.role,
+      actorId: authUser?.id ?? 'signed-link',
+      actorEmail: authUser?.email ?? existing.customerEmail,
+      actorRole: authUser?.role ?? 'customer',
       changes: computeChanges(beforeObj, afterObj),
       ipAddress: getClientIp(req),
       providerId: updated.providerId,
@@ -828,7 +997,12 @@ async function handleUpdateBooking(req: Request, res: Response) {
           type: 'booking_approved',
           title: `Booking approved by ${updated.providerName}`,
           body: `Your appointment for ${updated.serviceName} on ${updated.date} at ${updated.startTime} is confirmed.`,
-          data: { bookingId: updated.id, providerId: updated.providerId, status: 'confirmed' },
+          data: {
+            bookingId: updated.id,
+            providerId: updated.providerId,
+            status: 'confirmed',
+            path: bookingManagePath(updated),
+          },
         });
       } else if (newStatus === 'cancelled') {
         void notifyUser({
@@ -837,7 +1011,12 @@ async function handleUpdateBooking(req: Request, res: Response) {
           type: 'booking_cancelled',
           title: `Appointment cancelled — ${updated.providerName}`,
           body: `Your booking for ${updated.serviceName} on ${updated.date} at ${updated.startTime} has been cancelled.`,
-          data: { bookingId: updated.id, providerId: updated.providerId, status: 'cancelled' },
+          data: {
+            bookingId: updated.id,
+            providerId: updated.providerId,
+            status: 'cancelled',
+            path: bookingManagePath(updated),
+          },
         });
         if (!isManager) {
           void notifyUser({
@@ -858,8 +1037,206 @@ async function handleUpdateBooking(req: Request, res: Response) {
   }
 }
 
-router.put('/:id', requireAuth, handleUpdateBooking);
-router.patch('/:id', requireAuth, handleUpdateBooking);
+// ── POST /api/bookings/:id/reschedule ──
+// P4′: atomic swap — claim the new slot and release the old in ONE transaction.
+router.post('/:id/reschedule', optionalAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const body = req.body || {};
+    const slotId = String(body.slot_id || body.slotId || '').trim();
+    if (!slotId) return badRequest(res, 'A new time slot is required.');
+
+    const existing = await prisma.booking.findUnique({ where: { id } });
+    if (!existing) return notFound(res, 'Booking');
+
+    const linkClaims = body.token ? verifyBookingLink(body.token) : null;
+    if (body.token && (!linkClaims || linkClaims.bookingId !== id)) {
+      return accessDenied(res, 'This link is invalid or has expired.');
+    }
+    const authUser = req.authUser;
+    const viaLink = Boolean(linkClaims);
+    if (!viaLink) {
+      if (!authUser) return unauthorized(res);
+      const manages = await canManageProvider(authUser, existing.providerId);
+      const owns =
+        existing.customerId === authUser.id ||
+        existing.customerEmail.toLowerCase() === authUser.email.toLowerCase();
+      if (!manages && !owns) return accessDenied(res, 'You cannot reschedule this booking.');
+    }
+
+    if (existing.status !== 'pending' && existing.status !== 'confirmed') {
+      return conflictError(res, 'Only upcoming bookings can be rescheduled.');
+    }
+
+    // Idempotent retry: already on the requested slot → return current state.
+    if (existing.slotId === slotId) {
+      return res.json(serializeBooking(existing));
+    }
+
+    const isManagerActor = authUser
+      ? await canManageProvider(authUser, existing.providerId)
+      : false;
+    const { dateStr: nowDateStr, timeStr: nowTimeStr } = businessNow();
+
+    const { b: updated, customerNotification } = await prisma.$transaction(async (tx) => {
+      const target = await tx.slot.findUnique({ where: { id: slotId } });
+      if (!target || target.providerId !== existing.providerId) {
+        throw Object.assign(new Error('Selected time slot no longer exists.'), {
+          status: 404,
+          code: 'NOT_FOUND',
+        });
+      }
+      if (target.serviceId && existing.serviceId && target.serviceId !== existing.serviceId) {
+        throw Object.assign(new Error('Pick a slot for the same service.'), {
+          status: 400,
+          code: 'BAD_REQUEST',
+        });
+      }
+      if (
+        !isManagerActor &&
+        target.status === 'open' &&
+        isSlotExpiredByCutoff(target.date, target.startTime, target.cutoffMinutes, nowDateStr, nowTimeStr)
+      ) {
+        throw Object.assign(
+          new Error('This availability slot has expired and is no longer bookable.'),
+          { status: 409, code: 'CONFLICT' },
+        );
+      }
+      const claimed = await tx.slot.updateMany({
+        where: { id: slotId, status: 'open' },
+        data: { status: 'booked' },
+      });
+      if (claimed.count === 0) {
+        throw Object.assign(
+          new Error('This time slot has just been taken. Please pick another slot.'),
+          { status: 409, code: 'CONFLICT' },
+        );
+      }
+      if (existing.slotId) {
+        await tx.slot.updateMany({
+          where: { id: existing.slotId, bookingId: existing.id },
+          data: { status: 'open', bookingId: null },
+        });
+      }
+      const pro = await tx.professional.findUnique({
+        where: { id: target.professionalId },
+        select: { name: true },
+      });
+      const b = await tx.booking.update({
+        where: { id },
+        data: {
+          slotId: target.id,
+          date: target.date,
+          startTime: target.startTime,
+          endTime: target.endTime,
+          professionalId: target.professionalId,
+          professionalName: pro?.name ?? existing.professionalName,
+          reminderSentAt: null,
+          providerAckAt: null,
+        },
+      });
+      await tx.slot.update({ where: { id: target.id }, data: { bookingId: b.id } });
+
+      // P4′ crash-safe: the reschedule confirmation commits WITH the swap.
+      const customerNotification =
+        b.customerId || b.customerEmail
+          ? await enqueueNotificationTx(tx, {
+              userId: b.customerId,
+              email: b.customerEmail,
+              type: 'booking_rescheduled',
+              title: `Appointment moved — ${b.providerName}`,
+              body: `Your ${b.serviceName} is now on ${b.date} at ${b.startTime}.`,
+              data: {
+                bookingId: b.id,
+                providerId: b.providerId,
+                status: b.status,
+                path: bookingManagePath(b),
+              },
+            })
+          : null;
+
+      return { b, customerNotification };
+    });
+
+    const beforeObj = serializeBooking(existing) as unknown as Record<string, unknown>;
+    const afterObj = serializeBooking(updated) as unknown as Record<string, unknown>;
+    logAudit({
+      entity: 'Booking',
+      entityId: updated.id,
+      action: 'reschedule',
+      actorId: authUser?.id ?? 'signed-link',
+      actorEmail: authUser?.email ?? existing.customerEmail,
+      actorRole: authUser?.role ?? 'customer',
+      changes: computeChanges(beforeObj, afterObj),
+      ipAddress: getClientIp(req),
+      providerId: updated.providerId,
+    });
+    broadcastEvent(
+      'booking:updated',
+      { booking: afterObj },
+      { providerId: updated.providerId, customerId: updated.customerId },
+    );
+    broadcastEvent(
+      'slot:updated',
+      {
+        slot: {
+          id: updated.slotId,
+          provider_id: updated.providerId,
+          status: 'booked',
+          booking_id: updated.id,
+          date: updated.date,
+          start_time: updated.startTime,
+          end_time: updated.endTime,
+        },
+      },
+      { providerId: updated.providerId, public: true },
+    );
+    if (existing.slotId) {
+      broadcastEvent(
+        'slot:updated',
+        {
+          slot: {
+            id: existing.slotId,
+            provider_id: existing.providerId,
+            status: 'open',
+            booking_id: null,
+            date: existing.date,
+            start_time: existing.startTime,
+            end_time: existing.endTime,
+          },
+        },
+        { providerId: existing.providerId, public: true },
+      );
+    }
+    if (customerNotification) {
+      broadcastNotificationRow(customerNotification, {
+        bookingId: updated.id,
+        providerId: updated.providerId,
+        status: updated.status,
+        path: bookingManagePath(updated),
+      });
+    }
+    if (!isManagerActor) {
+      void notifyUser({
+        providerId: updated.providerId,
+        type: 'booking_rescheduled_by_customer',
+        title: `Booking moved: ${updated.customerName}`,
+        body: `${updated.serviceName} moved to ${updated.date} at ${updated.startTime}. The old slot reopened.`,
+        data: { bookingId: updated.id, providerId: updated.providerId },
+      });
+    }
+    return res.json(afterObj);
+  } catch (err: any) {
+    if (err?.status === 409) return conflictError(res, err.message);
+    if (err?.status === 404) return notFound(res, 'Time slot');
+    if (err?.status === 400) return badRequest(res, err.message);
+    logger.error({ err }, '[bookings] Reschedule error:');
+    return internalError(res, 'rescheduling booking');
+  }
+});
+
+router.put('/:id', optionalAuth, handleUpdateBooking);
+router.patch('/:id', optionalAuth, handleUpdateBooking);
 
 // ── POST /api/bookings/:id/remind ──
 router.post('/:id/remind', requireAuth, async (req, res) => {
@@ -904,7 +1281,11 @@ router.post('/:id/remind', requireAuth, async (req, res) => {
       type: 'booking_reminder',
       title: `Reminder: ${updated.serviceName} at ${updated.providerName}`,
       body: `You have an upcoming appointment on ${updated.date} at ${updated.startTime}.`,
-      data: { bookingId: updated.id, providerId: updated.providerId },
+      data: {
+        bookingId: updated.id,
+        providerId: updated.providerId,
+        path: bookingManagePath(updated),
+      },
     });
 
     return res.json(serialized);

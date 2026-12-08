@@ -129,7 +129,12 @@ function CustomerBookingCard({
       {booking.status !== 'cancelled' &&
         booking.status !== 'completed' &&
         booking.status !== 'no_show' && (
-          <div className="mt-4 flex justify-end">
+          <div className="mt-4 flex justify-end gap-2">
+            <Link to={`/booking/${booking.id}/reschedule`}>
+              <Button variant="outline" size="sm" className="rounded-full">
+                Reschedule
+              </Button>
+            </Link>
             <ConfirmDialog
               title="Cancel this appointment?"
               description="The slot will be released for someone else to book."

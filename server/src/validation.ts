@@ -108,14 +108,24 @@ export const bookingCreateSchema = z.object({
   slot_id: z.string().nullable().optional(),
   customer_id: z.string().nullable().optional(),
   customer_name: z.string().min(1, 'Customer name is required'),
-  customer_email: z.string().email('Customer email is required'),
+  customer_email: z
+    .union([z.string().email('Valid customer email is required'), z.literal('')])
+    .optional()
+    .default(''),
   customer_phone: z.string().optional().default(''),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   start_time: z.string().regex(/^\d{2}:\d{2}$/),
   end_time: z.string().regex(/^\d{2}:\d{2}$/),
   price: z.union([z.number(), z.string(), z.null()]).optional(),
   notes: z.string().optional().default(''),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  metadata: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .refine((v) => !v || JSON.stringify(v).length <= 8192, 'Booking metadata is too large'),
+  idempotency_key: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{8,100}$/, 'Invalid idempotency key')
+    .optional(),
   status: z
     .enum(['pending', 'confirmed', 'completed', 'cancelled', 'no_show'])
     .optional()
@@ -173,6 +183,19 @@ export const bulkBookingSchema = z.object({
     )
     .min(1)
     .max(52),
+});
+
+export const otpSendSchema = z.object({
+  email: z.string().email('Valid email is required'),
+});
+
+export const otpVerifySchema = z.object({
+  email: z.string().email('Valid email is required'),
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+});
+
+export const bookingAckSchema = z.object({
+  provider_id: z.string().min(1, 'Provider ID is required'),
 });
 
 export const notificationReadSchema = z.object({

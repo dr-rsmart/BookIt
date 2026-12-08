@@ -6,7 +6,7 @@
  * Otherwise renders the Provider Dashboard with 4 KPI cards and Today's schedule.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Calendar,
@@ -96,6 +96,47 @@ export default function DashboardOverview() {
     }
   }, [provider]);
 
+  // P5a: debounce SSE-driven reloads — event storms must not multiply DB load.
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleReload = useCallback(() => {
+    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+    reloadTimerRef.current = setTimeout(() => {
+      reloadTimerRef.current = null;
+      void loadStats();
+    }, 500);
+  }, [loadStats]);
+  useEffect(
+    () => () => {
+      if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
+    },
+    [],
+  );
+
+  // P5a: implicit acknowledgment — rendering Today means the provider has seen
+  // the day's bookings. Feeds the cron no-show guard; silent, no extra tap.
+  const ackSignatureRef = useRef('');
+  useEffect(() => {
+    if (!provider) return;
+    const unacked = todayBookings.filter(
+      (b) => !b.provider_ack_at && (b.status === 'pending' || b.status === 'confirmed'),
+    );
+    if (unacked.length === 0) return;
+    const signature = unacked.map((b) => b.id).join(',');
+    if (ackSignatureRef.current === signature) return;
+    ackSignatureRef.current = signature;
+    bookingsApi
+      .ackToday(provider.id)
+      .then(() => {
+        const now = new Date().toISOString();
+        setTodayBookings((prev) =>
+          prev.map((b) => (b.provider_ack_at ? b : { ...b, provider_ack_at: now })),
+        );
+      })
+      .catch(() => {
+        ackSignatureRef.current = '';
+      });
+  }, [provider, todayBookings]);
+
   useEffect(() => {
     if (provider) {
       void loadStats();
@@ -110,7 +151,7 @@ export default function DashboardOverview() {
   }, [provider, isMasterOperator, loadStats]);
 
   useSSE(['booking:created', 'booking:updated', 'booking:reminder'], () => {
-    void loadStats();
+    scheduleReload();
   });
 
   if (loading) {

@@ -60,9 +60,9 @@ export async function deliverWebPush(
   title: string,
   body: string,
   data: Record<string, unknown> = {},
-): Promise<void> {
-  if (!ensureConfigured()) return;
-  if (!target.userId && !target.email && !target.providerId) return;
+): Promise<boolean> {
+  if (!ensureConfigured()) return false;
+  if (!target.userId && !target.email && !target.providerId) return false;
   const subs = await prisma.webPushSubscription.findMany({
     where: {
       isActive: true,
@@ -73,10 +73,11 @@ export async function deliverWebPush(
     },
     select: { id: true, endpoint: true, p256dh: true, auth: true },
   });
-  if (subs.length === 0) return;
+  if (subs.length === 0) return false;
 
   const payload = JSON.stringify({ title, body, data });
   const gone: string[] = [];
+  let anyOk = false;
   for (const sub of subs) {
     try {
       await webpush.sendNotification(
@@ -84,6 +85,7 @@ export async function deliverWebPush(
         payload,
         { TTL: 60 * 60 },
       );
+      anyOk = true;
     } catch (err) {
       const status = (err as { statusCode?: number })?.statusCode;
       // 404/410 = subscription expired or revoked by the browser.
@@ -97,4 +99,5 @@ export async function deliverWebPush(
       data: { isActive: false },
     });
   }
+  return anyOk;
 }

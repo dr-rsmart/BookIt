@@ -106,6 +106,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       ...((optionHeaders as Record<string, string>) || {}),
     },
     ...requestOptions,
+    // P1: bounded requests — a hung fetch must not freeze the booking flow.
+    // Guarded for older WebViews lacking AbortSignal.timeout.
+    signal:
+      requestOptions.signal ??
+      (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(30_000)
+        : undefined),
   });
 
   if (!res.ok) {
@@ -169,7 +176,7 @@ export const authApi = {
     }),
   logout: () => request<{ success: boolean }>('/auth/logout', { method: 'POST' }),
   session: () =>
-    request<{ authenticated: boolean; user: CurrentUser | null }>('/auth/session'),
+    request<{ authenticated: boolean; user: CurrentUser | null; token?: string }>('/auth/session'),
   me: () => request<CurrentUser>('/auth/me'),
   updateProfile: (data: { fullName: string; phone?: string }) =>
     request<{ user: CurrentUser }>('/auth/profile', {
@@ -198,6 +205,16 @@ export const authApi = {
     request<{ success: boolean; message: string }>('/auth/reset-password', {
       method: 'POST',
       body: JSON.stringify(data),
+    }),
+  sendOtp: (email: string) =>
+    request<{ success: boolean; devCode?: string }>('/auth/otp/send', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  verifyOtp: (email: string, code: string) =>
+    request<{ user: CurrentUser; token: string }>('/auth/otp/verify', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
     }),
   deleteAccount: (data: { password: string; reason?: string }) =>
     request<{
@@ -330,6 +347,16 @@ export const slotsApi = {
     if (params.limit) qs.set('limit', String(params.limit));
     return request<{ items: SlotRecord[] }>(`/slots?${qs.toString()}`);
   },
+  nextAvailable: (params: {
+    provider_id: string;
+    professional_id?: string;
+    service_id?: string;
+  }) => {
+    const qs = new URLSearchParams({ provider_id: params.provider_id });
+    if (params.professional_id) qs.set('professional_id', params.professional_id);
+    if (params.service_id) qs.set('service_id', params.service_id);
+    return request<{ slot: SlotRecord | null }>(`/slots/next-available?${qs.toString()}`);
+  },
   bulkCreate: (
     items: Array<{
       provider_id: string;
@@ -358,6 +385,50 @@ export const slotsApi = {
 };
 
 // ── Bookings API ──
+
+/** P1: mint an intent-time idempotency key (UUID with a safe fallback). */
+export function newIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // fall through to manual key
+  }
+  return `bk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+}
+
+async function createBookingWithRetry(
+  data: Partial<BookingRecord> & {
+    provider_id: string;
+    date: string;
+    start_time: string;
+    end_time: string;
+  },
+  idempotencyKey?: string,
+): Promise<BookingRecord> {
+  const headers: Record<string, string> = idempotencyKey
+    ? { 'Idempotency-Key': idempotencyKey }
+    : {};
+  const attempt = () =>
+    request<BookingRecord>('/bookings', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(data),
+    });
+  try {
+    return await attempt();
+  } catch (err) {
+    // P1: retry once with the SAME key on network failure/timeout/5xx — if the
+    // first attempt actually landed, the server replays the original booking.
+    const retryable = Boolean(idempotencyKey) && (!(err instanceof ApiError) || err.status >= 500);
+    if (!retryable) throw err;
+    return attempt();
+  }
+}
+
 export const bookingsApi = {
   stats: (providerId: string) =>
     request<{
@@ -389,11 +460,10 @@ export const bookingsApi = {
     const q = qs.toString();
     return request<{ items: BookingRecord[] }>(`/bookings${q ? `?${q}` : ''}`);
   },
-  create: (data: Partial<BookingRecord> & { provider_id: string; date: string; start_time: string; end_time: string }) =>
-    request<BookingRecord>('/bookings', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
+  create: (
+    data: Partial<BookingRecord> & { provider_id: string; date: string; start_time: string; end_time: string },
+    opts?: { idempotencyKey?: string },
+  ) => createBookingWithRetry(data, opts?.idempotencyKey),
   bulkCreate: (data: {
     provider_id: string;
     series_id?: string;
@@ -449,6 +519,27 @@ export const bookingsApi = {
   sendReminder: (id: string) =>
     request<BookingRecord>(`/bookings/${encodeURIComponent(id)}/remind`, {
       method: 'POST',
+    }),
+  ackToday: (providerId: string) =>
+    request<{ success: boolean; acked: number }>('/bookings/ack-today', {
+      method: 'POST',
+      body: JSON.stringify({ provider_id: providerId }),
+    }),
+  resolveBooking: (params: { token?: string; booking_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params.token) qs.set('token', params.token);
+    if (params.booking_id) qs.set('booking_id', params.booking_id);
+    return request<{ booking: BookingRecord }>(`/bookings/resolve?${qs.toString()}`);
+  },
+  reschedule: (id: string, data: { slot_id: string; token?: string }) =>
+    request<BookingRecord>(`/bookings/${encodeURIComponent(id)}/reschedule`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  cancelWithToken: (id: string, token: string) =>
+    request<BookingRecord>(`/bookings/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'cancelled', token }),
     }),
 };
 

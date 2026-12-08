@@ -35,6 +35,7 @@ import DashboardReports from './pages/dashboard/DashboardReports';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import ForgotPassword from './pages/ForgotPassword';
+import Reschedule from './pages/Reschedule';
 import Profile from './pages/Profile';
 import AuditLog from './pages/AuditLog';
 import MasterConsole from './pages/MasterConsole';
@@ -111,6 +112,8 @@ export default function App() {
               <Route path="/" element={<Browse />} />
               <Route path="/providers/:id" element={<ProviderDetail />} />
               <Route path="/providers/:id/book" element={<BookAppointment />} />
+              {/* P4′: public signed manage-link (token is the authentication) */}
+              <Route path="/r/:token" element={<Reschedule />} />
               <Route path="/privacy" element={<Privacy />} />
               <Route path="/terms" element={<Terms />} />
               <Route path="/support" element={<Support />} />
@@ -121,6 +124,14 @@ export default function App() {
                 element={
                   <RequireAuth>
                     <MyBookings />
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/booking/:id/reschedule"
+                element={
+                  <RequireAuth>
+                    <Reschedule />
                   </RequireAuth>
                 }
               />

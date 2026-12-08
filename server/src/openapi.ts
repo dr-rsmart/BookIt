@@ -134,8 +134,62 @@ export function buildOpenApiDocument() {
           responses: { '200': { description: 'Paginated BookingRecord list' } },
         },
         post: {
-          summary: 'Atomically reserve an open slot and create a booking',
-          responses: { '201': { description: 'Created BookingRecord' }, '409': { description: 'Slot already taken' } },
+          summary: 'Atomically reserve an open slot and create a booking (Idempotency-Key header replays retries; server-side price authority; customer confirmation enqueued in-transaction)',
+          responses: { '201': { description: 'Created BookingRecord' }, '200': { description: 'Idempotent replay of the original booking' }, '409': { description: 'Slot already taken' } },
+        },
+      },
+      '/bookings/resolve': {
+        get: {
+          summary: 'Resolve a booking via signed manage-link token (no session) or session ownership',
+          responses: { '200': { description: 'BookingRecord' }, '401': { description: 'Invalid or expired link' } },
+        },
+      },
+      '/bookings/{id}/reschedule': {
+        post: {
+          summary: 'Atomic slot swap — claim new slot and release old in one transaction; session or signed-link auth; idempotent retry',
+          responses: { '200': { description: 'Updated BookingRecord' }, '409': { description: 'Target slot taken or booking not upcoming' } },
+        },
+      },
+      '/bookings/{id}': {
+        patch: {
+          summary: 'Update booking status/notes; customers may cancel their own; signed manage-link may cancel without a session',
+          responses: { '200': { description: 'Updated BookingRecord' }, '403': { description: 'Access denied' } },
+        },
+      },
+      '/bookings/ack-today': {
+        post: {
+          summary: 'Implicit provider acknowledgment of today\'s bookings (feeds no-show guard & escalation)',
+          responses: { '200': { description: 'Acknowledged count' }, '403': { description: 'Access denied' } },
+        },
+      },
+      '/bookings/{id}/remind': {
+        post: {
+          summary: 'Send an appointment reminder to the customer (provider staff only)',
+          responses: { '200': { description: 'Updated BookingRecord' } },
+        },
+      },
+      '/slots/next-available': {
+        get: {
+          summary: 'Earliest bookable slot for a provider (cutoff-aware, read-only)',
+          responses: { '200': { description: '{ slot: SlotRecord | null }' } },
+        },
+      },
+      '/auth/otp/send': {
+        post: {
+          summary: 'Send a 6-digit email verification code for passwordless guest booking (3/hour per email)',
+          responses: { '200': { description: 'Code sent' }, '429': { description: 'Rate limited' }, '503': { description: 'Email channel unavailable' } },
+        },
+      },
+      '/auth/otp/verify': {
+        post: {
+          summary: 'Verify an email code — creates the verified account if new and mints a session (verification = registration = login)',
+          responses: { '200': { description: 'CurrentUser + token' }, '400': { description: 'Invalid, expired, or too many attempts' } },
+        },
+      },
+      '/auth/forgot-password': {
+        post: {
+          summary: 'Request password recovery — emails a 1-hour reset link when the account exists',
+          responses: { '200': { description: 'Generic recovery response (anti-enumeration)' } },
         },
       },
       '/bookings/stats': {

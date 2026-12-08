@@ -11,7 +11,8 @@ import { logger } from './logger.js';
 import { businessNow, businessDateStr, businessTimeToEpoch } from './timezone.js';
 import { isSlotExpiredByCutoff } from './overlap.js';
 import { broadcastEvent } from './sse.js';
-import { notifyUser } from './notifications.js';
+import { notifyUser, runOutboxTick } from './notifications.js';
+import { bookingManagePath } from './signedLinks.js';
 
 let cronTimer: NodeJS.Timeout | null = null;
 const INSTANCE_ID = `bt-node-${process.pid}-${Math.random().toString(36).slice(2, 7)}`;
@@ -91,7 +92,13 @@ export async function runBookingMaintenanceTick(): Promise<void> {
         type: 'booking_reminder',
         title: `Upcoming appointment at ${b.providerName}`,
         body: `Reminder: ${b.serviceName} on ${b.date} at ${b.startTime}.`,
-        data: { bookingId: b.id, providerId: b.providerId, date: b.date, startTime: b.startTime },
+        data: {
+          bookingId: b.id,
+          providerId: b.providerId,
+          date: b.date,
+          startTime: b.startTime,
+          path: bookingManagePath(b),
+        },
       });
     }
 
@@ -100,6 +107,10 @@ export async function runBookingMaintenanceTick(): Promise<void> {
     const pastDue = await prisma.booking.findMany({
       where: {
         status: 'confirmed',
+        // P5a no-show guard: only auto-complete days the provider actually saw
+        // (implicit ack from the Today board). Unseen past bookings stay open for
+        // explicit completed/no_show marking instead of being silently masked.
+        providerAckAt: { not: null },
         provider: {
           autoCompleteBookings: true,
         },
@@ -158,6 +169,28 @@ export async function runBookingMaintenanceTick(): Promise<void> {
         );
       }
     }
+
+    // P5b: escalate today's bookings the provider hasn't acknowledged within 15 minutes.
+    const unacked = await prisma.booking.findMany({
+      where: {
+        date: dateStr,
+        status: { in: ['pending', 'confirmed'] },
+        providerAckAt: null,
+        escalatedAt: null,
+        createdAt: { lte: new Date(nowMs - 15 * 60_000) },
+      },
+      take: 20,
+    });
+    for (const b of unacked) {
+      await prisma.booking.update({ where: { id: b.id }, data: { escalatedAt: new Date() } });
+      void notifyUser({
+        providerId: b.providerId,
+        type: 'booking_unacked',
+        title: `Unseen booking: ${b.customerName} at ${b.startTime}`,
+        body: `${b.serviceName} today at ${b.startTime} has not been viewed. Open your dashboard to confirm awareness.`,
+        data: { bookingId: b.id, providerId: b.providerId },
+      });
+    }
   } catch (err) {
     logger.warn({ err }, '[cron] Maintenance tick warning:');
   } finally {
@@ -165,10 +198,25 @@ export async function runBookingMaintenanceTick(): Promise<void> {
   }
 }
 
+// P4′: outbox delivery runs under its OWN lock — slow external SMTP/HTTP I/O
+// must never starve the time-critical maintenance tick (reminders/escalation).
+export async function runOutboxMaintenanceTick(): Promise<void> {
+  const locked = await acquireLock('notification_outbox', 120_000);
+  if (!locked) return;
+  try {
+    await runOutboxTick();
+  } catch (err) {
+    logger.warn({ err }, '[cron] Outbox tick warning:');
+  } finally {
+    await releaseLock('notification_outbox');
+  }
+}
+
 export function startCron(): void {
   if (cronTimer) return;
   cronTimer = setInterval(() => {
     void runBookingMaintenanceTick();
+    void runOutboxMaintenanceTick();
   }, 60_000);
   cronTimer.unref?.();
   logger.info('[cron] BookIt! maintenance cron started (60s interval).');

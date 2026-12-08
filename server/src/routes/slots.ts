@@ -69,7 +69,9 @@ router.get('/', optionalAuth, async (req, res) => {
       prisma.slot.findMany({
         where,
         orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
-        take: meta.limit,
+        // P2: over-fetch so post-filter cutoff expiry doesn't return short/empty
+        // pages while bookable slots exist just beyond the requested window.
+        take: Math.min(meta.limit * 3, 1000),
         skip: meta.offset,
       }),
       prisma.slot.count({ where }),
@@ -97,10 +99,11 @@ router.get('/', optionalAuth, async (req, res) => {
       });
     }
 
+    const pageItems = activeSlots.slice(0, meta.limit);
     const adjustedTotal = Math.max(0, total - expiredOpenIds.length);
     setPageHeaders(res, adjustedTotal, meta);
     return res.json({
-      items: activeSlots.map(serializeSlot),
+      items: pageItems.map(serializeSlot),
       total: adjustedTotal,
       limit: meta.limit,
       offset: meta.offset,
@@ -108,6 +111,50 @@ router.get('/', optionalAuth, async (req, res) => {
   } catch (err) {
     logger.error({ err }, '[slots] List error:');
     return internalError(res, 'listing availability slots');
+  }
+});
+
+// ── GET /api/slots/next-available ──
+// P2: deterministic earliest bookable slot (cutoff-aware, read-only — expiry
+// cleanup stays with the cron, so browse traffic never causes writes here).
+router.get('/next-available', optionalAuth, async (req, res) => {
+  try {
+    const providerId = String(req.query.provider_id || req.query.providerId || '').trim();
+    if (!providerId) return badRequest(res, 'Provider ID is required.');
+
+    if (isBusinessStaff(req.authUser) && providerId !== req.authUser!.providerId) {
+      return accessDenied(res, 'Business accounts cannot view availability of other businesses.');
+    }
+
+    const professionalId = (req.query.professional_id || req.query.professionalId) as
+      | string
+      | undefined;
+    const serviceId = (req.query.service_id || req.query.serviceId) as string | undefined;
+
+    const { dateStr: today, timeStr: nowTimeStr } = businessNow();
+    const where: Prisma.SlotWhereInput = {
+      providerId,
+      status: 'open',
+      date: { gte: today },
+    };
+    if (professionalId) where.professionalId = professionalId;
+    if (serviceId) where.serviceId = serviceId;
+
+    // Small overflow page so cutoff-expired rows near "now" don't hide the true next slot.
+    const candidates = await prisma.slot.findMany({
+      where,
+      orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+      take: 30,
+    });
+
+    const next = candidates.find(
+      (s) => !isSlotExpiredByCutoff(s.date, s.startTime, s.cutoffMinutes, today, nowTimeStr),
+    );
+
+    return res.json({ slot: next ? serializeSlot(next) : null });
+  } catch (err) {
+    logger.error({ err }, '[slots] Next-available error:');
+    return internalError(res, 'finding the next available slot');
   }
 });
 

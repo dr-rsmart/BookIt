@@ -118,9 +118,12 @@ export const config = {
   redisUrl: REDIS_URL,
   perfTestSecret: PERF_TEST_SECRET,
   resendApiKey: process.env.RESEND_API_KEY?.trim() || null,
-  notifyEmailFrom: process.env.NOTIFY_EMAIL_FROM?.trim() || 'BookIt! <notifications@book-it.tech>',
+  notifyEmailFrom: process.env.NOTIFY_EMAIL_FROM?.trim() || 'BookIt! <admin@smartpatel.tech>',
   expoPushAccessToken: process.env.EXPO_PUSH_ACCESS_TOKEN?.trim() || null,
   supportInboxEmail: process.env.SUPPORT_INBOX_EMAIL?.trim() || 'support@bookit.co.za',
+  publicWebUrl:
+    process.env.PUBLIC_WEB_URL?.trim() ||
+    (isProduction() ? 'https://book-it.tech' : 'http://localhost:5173'),
 } as const;
 
 export default config;

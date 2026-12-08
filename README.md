@@ -67,6 +67,21 @@ Every business in BookIt! maps to one of **13 industry category templates** (`sr
 
 ---
 
+## Customer Experience (Sprint 1–2)
+
+- **Next-available CTA** — provider pages surface the earliest bookable slot; one tap jumps straight to Confirm. Mid-checkout conflicts auto-recompute the next slot.
+- **Guest checkout (passwordless)** — no account needed: enter an email at Confirm, receive a 6-digit code, and the booking completes. Verification creates the account.
+- **Idempotent booking** — intent-time keys make network retries replay the original booking instead of duplicating it. Customer prices are computed server-side from the service catalog.
+- **Reschedule anywhere** — every confirmation/reminder carries a signed manage-link (`/r/:token`) to move or cancel without signing in; also available from My Bookings.
+- **Provider awareness** — opening the Today board implicitly acknowledges bookings; unseen bookings escalate after 15 minutes, and auto-complete never masks a no-show on an unacknowledged day.
+- **Expiring sessions** — 7-day JWTs with silent sliding renewal.
+
+## Email Delivery (ctp-now parity)
+
+Outbound email uses a two-channel ladder: **Resend** (when `RESEND_API_KEY` is set) → **raw-socket SMTP** (`SMTP_HOST/PORT/USER/PASS`; implicit TLS 465, STARTTLS 587). Sender defaults to `BookIt! <admin@smartpatel.tech>`. Notifications queue in a **transactional outbox** (committed with the booking) with retry/backoff and dead-lettering; the delivery worker runs under its own cron lock so slow I/O never starves reminders. Gmail/Workspace senders use an **App Password** (2FA required). See `server/.env.example`.
+
+---
+
 ## Quick Start
 
 ```bash

@@ -7,9 +7,9 @@
  * Step 4: Confirm (Customer details + atomic booking creation -> Confirmation screen)
  */
 
-import { useState, useEffect, useMemo, useCallback, type ReactNode } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from 'react';
 import { Link, Navigate, useParams, useSearchParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Check, LogIn, Loader2, HeartPulse, Banknote } from 'lucide-react';
+import { ArrowLeft, Check, Loader2, HeartPulse, Banknote } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   providersApi,
@@ -17,6 +17,9 @@ import {
   professionalsApi,
   slotsApi,
   bookingsApi,
+  authApi,
+  newIdempotencyKey,
+  type CurrentUser,
   type ProviderRecord,
   type ServiceRecord,
   type ProfessionalRecord,
@@ -184,11 +187,153 @@ function DateAndSlotPicker({
   );
 }
 
+function GuestCheckout({
+  defaultName,
+  defaultPhone,
+  onVerified,
+  onFallback,
+}: {
+  defaultName: string;
+  defaultPhone: string;
+  onVerified: (user: CurrentUser, token: string, name: string, phone: string) => void;
+  onFallback: () => void;
+}) {
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState(defaultName);
+  const [phone, setPhone] = useState(defaultPhone);
+  const [code, setCode] = useState('');
+  const [stage, setStage] = useState<'email' | 'code'>('email');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const sendCode = async () => {
+    if (!email.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await authApi.sendOtp(email.trim().toLowerCase());
+      setStage('code');
+    } catch (err: any) {
+      if (err?.status === 503) {
+        onFallback();
+        return;
+      }
+      setError(err?.message || 'Could not send the code');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verifyCode = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await authApi.verifyOtp(email.trim().toLowerCase(), code.trim());
+      onVerified(res.user, res.token, name.trim(), phone.trim());
+    } catch (err: any) {
+      setError(err?.message || 'Could not verify the code');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 rounded-2xl border border-primary/25 bg-primary/5 p-5">
+      <p className="text-sm text-foreground">
+        {stage === 'email'
+          ? "Enter your email to confirm — we'll send a 6-digit code. No password needed."
+          : `Enter the 6-digit code sent to ${email.trim().toLowerCase()}.`}
+      </p>
+      {error && (
+        <p className="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>
+      )}
+      {stage === 'email' ? (
+        <>
+          <div>
+            <Label htmlFor="guest-email">Email</Label>
+            <Input
+              id="guest-email"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="mt-2"
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="guest-name">Your name (optional)</Label>
+              <Input
+                id="guest-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="mt-2"
+              />
+            </div>
+            <div>
+              <Label htmlFor="guest-phone">Phone (optional)</Label>
+              <Input
+                id="guest-phone"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="So the business can reach you"
+                className="mt-2"
+              />
+            </div>
+          </div>
+          <Button
+            className="w-full rounded-full"
+            disabled={busy || !email.trim()}
+            onClick={() => void sendCode()}
+          >
+            {busy ? 'Sending code…' : 'Email me a code & confirm'}
+          </Button>
+        </>
+      ) : (
+        <>
+          <div>
+            <Label htmlFor="guest-code">Verification code</Label>
+            <Input
+              id="guest-code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+              placeholder="123456"
+              className="mt-2 tracking-[0.4em]"
+            />
+          </div>
+          <Button
+            className="w-full rounded-full"
+            disabled={busy || code.length !== 6}
+            onClick={() => void verifyCode()}
+          >
+            {busy ? 'Confirming…' : 'Verify & book'}
+          </Button>
+          <button
+            type="button"
+            className="text-xs text-muted-foreground underline"
+            onClick={() => {
+              setStage('email');
+              setCode('');
+              setError('');
+            }}
+          >
+            Use a different email
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function BookAppointment() {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user, isAuthenticated, isBusinessUser, navigateToLogin } = useAuth();
+  const { user, isAuthenticated, isBusinessUser, navigateToLogin, adoptSession } = useAuth();
 
   if (isBusinessUser) {
     return <Navigate to="/dashboard" replace />;
@@ -214,6 +359,13 @@ export default function BookAppointment() {
     }, 30_000);
     return () => clearInterval(timer);
   }, []);
+
+  // P1: idempotency key minted once per booking intent; selecting a different
+  // slot is a new intent. Retries of the SAME intent reuse the key (server replays).
+  const idempotencyKeyRef = useRef<string>(newIdempotencyKey());
+  useEffect(() => {
+    idempotencyKeyRef.current = newIdempotencyKey();
+  }, [selectedSlot?.id]);
 
   const [customerDetails, setCustomerDetails] = useState({
     name: '',
@@ -252,6 +404,38 @@ export default function BookAppointment() {
       setStep((prev) => (prev === 0 ? 1 : prev));
     }
   }, [services, searchParams]);
+
+  // P2: ?slot= deep link (Next-available CTA) — jump straight to Confirm with
+  // the suggested slot's service/professional/date preselected.
+  const slotParamAppliedRef = useRef(false);
+  useEffect(() => {
+    const slotParam = searchParams.get('slot');
+    if (!slotParam || !provider || loading || slotParamAppliedRef.current) return;
+    slotParamAppliedRef.current = true;
+    (async () => {
+      try {
+        const res = await slotsApi.list({
+          provider_id: provider.id,
+          date_gte: todayStr(),
+          status: 'open',
+          limit: 300,
+        });
+        const target = res.items.find((s) => s.id === slotParam);
+        if (!target) {
+          toast.info('That time slot is no longer available — please pick another.');
+          setStep(2);
+          return;
+        }
+        if (target.service_id) setSelectedServiceId(target.service_id);
+        setSelectedProfessionalId(target.professional_id);
+        setSelectedDate(target.date);
+        setSelectedSlot(target);
+        setStep(3);
+      } catch {
+        // fall back to the normal wizard flow
+      }
+    })();
+  }, [provider, loading, searchParams]);
 
   // Populate customer name/phone from signed-in user
   useEffect(() => {
@@ -347,6 +531,92 @@ export default function BookAppointment() {
           ),
       ),
     [slots, selectedProfessionalId, selectedServiceId, provider?.slot_cutoff_minutes, nowTick],
+  );
+
+  // P1/P3′: single submit path shared by the signed-in Confirm button and the
+  // guest OTP flow (which passes the freshly verified user + details explicitly).
+  const submitBooking = useCallback(
+    async (asUser?: CurrentUser, details?: { name: string; phone: string }) => {
+      const actingUser = asUser ?? user;
+      if (!actingUser || !selectedSlot || !provider) return;
+      const tpl = resolveCategoryTemplate(provider.category, provider.template_id);
+      const cd = details ?? customerDetails;
+      setSubmitting(true);
+      try {
+        const assignedPro =
+          professionals.find((p) => p.id === selectedSlot.professional_id) || null;
+        const addonsTotal = Number(bookingMetadata.addons_total || 0);
+        const basePrice = selectedService?.price != null ? Number(selectedService.price) : null;
+        const totalPrice =
+          basePrice != null ? basePrice + addonsTotal : addonsTotal > 0 ? addonsTotal : null;
+        const created = await bookingsApi.create(
+          {
+            provider_id: provider.id,
+            provider_name: provider.name,
+            service_id: selectedService?.id ?? null,
+            service_name: selectedService?.name || tpl.terminology.bookingSingular,
+            professional_id: assignedPro?.id ?? null,
+            professional_name: assignedPro?.name ?? null,
+            slot_id: selectedSlot.id,
+            customer_id: actingUser.id,
+            customer_name: cd.name || actingUser.fullName || actingUser.email,
+            customer_email: actingUser.email,
+            customer_phone: cd.phone,
+            date: selectedSlot.date,
+            start_time: selectedSlot.start_time,
+            end_time: selectedSlot.end_time,
+            price: totalPrice,
+            notes: customerDetails.notes,
+            metadata: {
+              ...bookingMetadata,
+              template_id: tpl.id,
+              stage: bookingMetadata.stage || tpl.operationalStages[0],
+            },
+            status: 'confirmed',
+          },
+          { idempotencyKey: idempotencyKeyRef.current },
+        );
+        setConfirmedBooking(created);
+      } catch (err: any) {
+        if (err?.status === 409) {
+          try {
+            const na = await slotsApi.nextAvailable({
+              provider_id: provider.id,
+              service_id: selectedService?.id,
+              professional_id: selectedProfessionalId || undefined,
+            });
+            if (na.slot) {
+              if (na.slot.service_id) setSelectedServiceId(na.slot.service_id);
+              setSelectedProfessionalId(na.slot.professional_id);
+              setSelectedDate(na.slot.date);
+              setSelectedSlot(na.slot);
+              toast.info('That slot was just taken — we selected the next available time.');
+            } else {
+              toast.error(err.message || 'Could not complete booking');
+              void loadSlots();
+            }
+          } catch {
+            toast.error(err.message || 'Could not complete booking');
+            void loadSlots();
+          }
+        } else {
+          toast.error(err.message || 'Could not complete booking');
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [
+      user,
+      selectedSlot,
+      provider,
+      professionals,
+      selectedService,
+      bookingMetadata,
+      customerDetails,
+      loadSlots,
+      selectedProfessionalId,
+    ],
   );
 
   if (loading) {
@@ -709,15 +979,20 @@ export default function BookAppointment() {
                 </div>
               </div>
             ) : (
-              <div className="rounded-2xl border border-primary/25 bg-primary/5 p-6 text-center">
-                <p className="text-foreground">Sign in to confirm and get your reminder.</p>
-                <Button
-                  className="mt-4 rounded-full"
-                  onClick={() => navigateToLogin()}
-                >
-                  <LogIn className="mr-2 h-4 w-4" /> Sign in to continue
-                </Button>
-              </div>
+              <GuestCheckout
+                defaultName={customerDetails.name}
+                defaultPhone={customerDetails.phone}
+                onVerified={(u, t, name, phone) => {
+                  adoptSession(u, t);
+                  setCustomerDetails((prev) => ({
+                    ...prev,
+                    name: name || prev.name,
+                    phone: phone || prev.phone,
+                  }));
+                  void submitBooking(u, { name, phone });
+                }}
+                onFallback={() => navigateToLogin()}
+              />
             )}
 
             <div className="flex justify-between pt-2">
@@ -728,42 +1003,7 @@ export default function BookAppointment() {
                 <Button
                   className="rounded-full"
                   disabled={submitting}
-                  onClick={async () => {
-                    setSubmitting(true);
-                    try {
-                      const assignedPro =
-                        professionals.find((p) => p.id === selectedSlot.professional_id) || null;
-                      const created = await bookingsApi.create({
-                        provider_id: provider.id,
-                        provider_name: provider.name,
-                        service_id: selectedService?.id ?? null,
-                        service_name: selectedService?.name || template.terminology.bookingSingular,
-                        professional_id: assignedPro?.id ?? null,
-                        professional_name: assignedPro?.name ?? null,
-                        slot_id: selectedSlot.id,
-                        customer_id: user.id,
-                        customer_name: customerDetails.name || user.fullName || user.email,
-                        customer_email: user.email,
-                        customer_phone: customerDetails.phone,
-                        date: selectedSlot.date,
-                        start_time: selectedSlot.start_time,
-                        end_time: selectedSlot.end_time,
-                        price: totalEstimatedPrice,
-                        notes: customerDetails.notes,
-                        metadata: {
-                          ...bookingMetadata,
-                          template_id: template.id,
-                          stage: bookingMetadata.stage || template.operationalStages[0],
-                        },
-                        status: 'confirmed',
-                      });
-                      setConfirmedBooking(created);
-                    } catch (err: any) {
-                      toast.error(err.message || 'Could not complete booking');
-                    } finally {
-                      setSubmitting(false);
-                    }
-                  }}
+                  onClick={() => void submitBooking()}
                 >
                   {submitting ? 'Confirming…' : 'Confirm booking'}
                 </Button>

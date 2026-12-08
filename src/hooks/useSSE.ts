@@ -17,6 +17,8 @@ const statusListeners = new Set<(status: SSEStatus) => void>();
 let currentStatus: SSEStatus = 'offline';
 let esInstance: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
+const RECONNECT_DELAYS_MS = [2000, 4000, 8000, 16000, 30000];
 
 function setStatus(next: SSEStatus) {
   currentStatus = next;
@@ -65,13 +67,20 @@ function ensureConnection(enabled: boolean) {
   const es = new EventSource('/api/events', { withCredentials: true });
   esInstance = es;
 
-  es.addEventListener('connected', () => {
+  let resynced = false;
+  const markLive = () => {
+    reconnectAttempt = 0;
     setStatus('live');
-  });
-
-  es.onopen = () => {
-    setStatus('live');
+    // P5a: events missed while disconnected are unrecoverable (no replay buffer),
+    // so every (re)connect triggers a data resync in all subscribed screens.
+    if (!resynced) {
+      resynced = true;
+      for (const fn of listeners) fn('resync', {});
+    }
   };
+
+  es.addEventListener('connected', markLive);
+  es.onopen = markLive;
 
   for (const evtName of TRACKED_EVENTS) {
     es.addEventListener(evtName, (e: MessageEvent) => {
@@ -89,10 +98,12 @@ function ensureConnection(enabled: boolean) {
     esInstance = null;
     setStatus('offline');
     if (reconnectTimer) clearTimeout(reconnectTimer);
+    const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+    reconnectAttempt += 1;
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
       ensureConnection(true);
-    }, 4000);
+    }, delay);
   };
 }
 
@@ -122,7 +133,7 @@ export function useSSE(events: string[], onEvent: () => void): void {
   useEffect(() => {
     const eventList = eventsKey.split(',').filter(Boolean);
     const handler: Listener = (evt) => {
-      if (eventList.includes(evt) || eventList.includes('*')) {
+      if (evt === 'resync' || eventList.includes(evt) || eventList.includes('*')) {
         onEventRef.current();
       }
     };

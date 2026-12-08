@@ -39,6 +39,7 @@ interface AuthContextValue {
   }) => Promise<CurrentUser>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
+  adoptSession: (user: CurrentUser, token?: string) => void;
   navigateToLogin: (returnTo?: string) => void;
   isMaster: boolean;
   isAdmin: boolean;
@@ -66,6 +67,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await authApi.session();
       if (res.authenticated && res.user) {
         hadSessionRef.current = true;
+        // X1 sliding session: the server reissued an expiring token — adopt it
+        // for Bearer (mobile) use and hand it to the native shell.
+        if (res.token) {
+          setAuthBearerToken(res.token);
+          postToNativeShell({ type: 'AUTH_TOKEN', token: res.token, email: res.user.email });
+        }
         setUser(res.user);
       } else {
         setUser(null);
@@ -143,6 +150,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.href = `/login${suffix}`;
   }, []);
 
+  // P3′: adopt a session minted by OTP verification without a page navigation.
+  const adoptSession = useCallback((nextUser: CurrentUser, token?: string) => {
+    if (token) {
+      setAuthBearerToken(token);
+      postToNativeShell({ type: 'AUTH_TOKEN', token, email: nextUser.email });
+    }
+    hadSessionRef.current = true;
+    setSessionError(null);
+    setUser(nextUser);
+  }, []);
+
   const clearSessionError = useCallback(() => setSessionError(null), []);
 
   const value: AuthContextValue = {
@@ -155,6 +173,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     register,
     logout,
     refresh,
+    adoptSession,
     navigateToLogin,
     isMaster: user?.role === 'master',
     isAdmin: user?.role === 'admin' || user?.role === 'master',

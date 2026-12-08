@@ -28,10 +28,12 @@ import {
   servicesApi,
   professionalsApi,
   reviewsApi,
+  slotsApi,
   type ProviderRecord,
   type ServiceRecord,
   type ProfessionalRecord,
   type ReviewRecord,
+  type SlotRecord,
 } from '../services/api';
 import { Badge, Button, DialogModal, Input, Label, Select, Textarea, Skeleton } from '../components/ui';
 import {
@@ -58,6 +60,7 @@ export default function ProviderDetail() {
     average: 0,
   });
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [nextSlot, setNextSlot] = useState<SlotRecord | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [reportOpen, setReportOpen] = useState(false);
@@ -70,17 +73,19 @@ export default function ProviderDetail() {
   const loadData = useCallback(async () => {
     if (!id) return;
     try {
-      const [p, s, pro, rev] = await Promise.all([
+      const [p, s, pro, rev, na] = await Promise.all([
         providersApi.get(id),
         servicesApi.list({ provider_id: id, active: true, limit: 50 }),
         professionalsApi.list({ provider_id: id, active: true, limit: 50 }),
         reviewsApi.list(id).catch(() => ({ items: [], count: 0, average: 0 })),
+        slotsApi.nextAvailable({ provider_id: id }).catch(() => ({ slot: null })),
       ]);
       setProvider(p);
       setServices(s.items);
       setProfessionals(pro.items);
       setReviews(rev.items);
       setReviewStats({ count: rev.count, average: rev.average });
+      setNextSlot(na.slot);
     } catch {
       setProvider(null);
     } finally {
@@ -103,6 +108,10 @@ export default function ProviderDetail() {
       'professional:deleted',
       'review:created',
       'review:updated',
+      'slot:created',
+      'slot:updated',
+      'slot:deleted',
+      'slots:bulk_created',
     ],
     () => {
       void loadData();
@@ -195,13 +204,25 @@ export default function ProviderDetail() {
           )}
         </div>
         {!isBusinessUser && (
-          <Button
-            size="lg"
-            className="w-full rounded-full sm:w-auto"
-            onClick={() => navigate(`/providers/${provider.id}/book`)}
-          >
-            <CalendarPlus className="mr-2 h-4 w-4" /> {template.terminology.bookCtaLabel}
-          </Button>
+          <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:items-end">
+            <Button
+              size="lg"
+              className="w-full rounded-full sm:w-auto"
+              onClick={() => navigate(`/providers/${provider.id}/book`)}
+            >
+              <CalendarPlus className="mr-2 h-4 w-4" /> {template.terminology.bookCtaLabel}
+            </Button>
+            {nextSlot && (
+              <button
+                type="button"
+                onClick={() => navigate(`/providers/${provider.id}/book?slot=${nextSlot.id}`)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-full border border-primary/25 bg-primary/5 px-3.5 py-1.5 text-xs font-medium text-primary transition hover:bg-primary/10"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                Next available: {formatDateHuman(nextSlot.date)} · {formatTime12(nextSlot.start_time)}
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -622,13 +643,21 @@ export default function ProviderDetail() {
             <div className="min-w-0">
               <p className="truncate text-xs font-medium text-foreground">{provider.name}</p>
               <p className="text-[11px] text-muted-foreground">
-                {services.length} {services.length === 1 ? 'service' : 'services'} available
+                {nextSlot
+                  ? `Next: ${formatDateHuman(nextSlot.date)} · ${formatTime12(nextSlot.start_time)}`
+                  : `${services.length} ${services.length === 1 ? 'service' : 'services'} available`}
               </p>
             </div>
             <Button
               size="sm"
               className="shrink-0 rounded-full px-4"
-              onClick={() => navigate(`/providers/${provider.id}/book`)}
+              onClick={() =>
+                navigate(
+                  nextSlot
+                    ? `/providers/${provider.id}/book?slot=${nextSlot.id}`
+                    : `/providers/${provider.id}/book`,
+                )
+              }
             >
               <CalendarPlus className="mr-1.5 h-3.5 w-3.5" /> Book now
             </Button>

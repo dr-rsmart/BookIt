@@ -14,6 +14,7 @@ import {
   professionalsApi,
   slotsApi,
   bookingsApi,
+  newIdempotencyKey,
   type ProviderRecord,
   type ServiceRecord,
   type ProfessionalRecord,
@@ -275,7 +276,7 @@ export default function ManualBookingModal({
           template_id: template.id,
           manual_booking: true,
         },
-      });
+      }, { idempotencyKey: newIdempotencyKey() });
 
       toast.success(`Manual booking created for ${created.customer_name}.`);
       setOpen(false);

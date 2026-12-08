@@ -5,6 +5,10 @@
  */
 
 function pathFor(data) {
+  const p = data && typeof data.path === 'string' ? data.path : '';
+  const root = p.split('?')[0];
+  if (p && (root === '/' || root === '/my-bookings' || root === '/dashboard' || root.startsWith('/r/')))
+    return p;
   const type = data && data.type;
   if (
     type === 'booking_reminder' ||

@@ -185,6 +185,7 @@ export interface BookingRecord {
   metadata: Record<string, unknown>;
   status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show';
   reminder_sent_at: string | null;
+  provider_ack_at: string | null;
   created_date: string;
   updated_date: string;
 }
@@ -323,7 +324,12 @@ export function serializeSlot(
 }
 
 export function serializeBooking(
-  b: Omit<Booking, 'metadata'> & { metadata?: unknown },
+  b: Omit<Booking, 'metadata' | 'idempotencyKey' | 'providerAckAt' | 'escalatedAt'> & {
+    metadata?: unknown;
+    idempotencyKey?: string | null;
+    providerAckAt?: Date | null;
+    escalatedAt?: Date | null;
+  },
 ): BookingRecord {
   const rawMeta =
     b.metadata && typeof b.metadata === 'object' && !Array.isArray(b.metadata)
@@ -350,6 +356,7 @@ export function serializeBooking(
     metadata: rawMeta,
     status: b.status,
     reminder_sent_at: b.reminderSentAt ? b.reminderSentAt.toISOString() : null,
+    provider_ack_at: b.providerAckAt ? b.providerAckAt.toISOString() : null,
     created_date: b.createdAt.toISOString(),
     updated_date: b.updatedAt.toISOString(),
   };

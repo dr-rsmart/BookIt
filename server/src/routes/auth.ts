@@ -21,6 +21,7 @@ import {
   verifyToken,
   requireAuth,
   invalidateLiveRoleCache,
+  shouldRefreshToken,
 } from '../middleware/auth.js';
 import { loginRateLimit } from '../middleware/rateLimit.js';
 import {
@@ -30,9 +31,26 @@ import {
   changePasswordSchema,
   deleteAccountSchema,
   resetPasswordTokenSchema,
+  otpSendSchema,
+  otpVerifySchema,
 } from '../validation.js';
 import { logAudit, getClientIp } from '../audit.js';
 import { isDefaultPasswordHash } from '../passwords.js';
+import { sendEmail } from '../notifications.js';
+import {
+  buildOtpEmailHtml,
+  buildResetEmailHtml,
+  isEmailConfigured,
+} from '../emailService.js';
+import config from '../config.js';
+import {
+  generateOtpCode,
+  hashOtpCode,
+  verifyOtpHash,
+  OTP_TTL_MS,
+  OTP_MAX_VERIFY_ATTEMPTS,
+  OTP_MAX_SENDS_PER_HOUR,
+} from '../authOtp.js';
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS, getAuthToken } from '../authSession.js';
 import { disconnectUserClients, broadcastEvent } from '../sse.js';
 import { businessNow } from '../timezone.js';
@@ -331,6 +349,21 @@ router.get('/session', async (req, res) => {
       demoEmail: decoded.demoEmail,
     });
     if (!payload) return res.json({ authenticated: false, user: null });
+
+    // X1 sliding session: reissue legacy (no-exp) or soon-expiring tokens so
+    // active users stay signed in while every token carries a hard 7-day expiry.
+    if (!isImpersonated && shouldRefreshToken(decoded)) {
+      const refreshed = signToken({
+        id: decoded.id,
+        email: decoded.email,
+        fullName: decoded.fullName,
+        role: payload.role,
+        providerId: payload.providerId,
+        pwdEpoch: decoded.pwdEpoch,
+      });
+      res.cookie(AUTH_COOKIE_NAME, refreshed, AUTH_COOKIE_OPTIONS);
+      return res.json({ authenticated: true, user: payload, token: refreshed });
+    }
     return res.json({ authenticated: true, user: payload });
   } catch {
     return res.json({ authenticated: false, user: null });
@@ -497,6 +530,7 @@ router.post('/forgot-password', loginRateLimit, async (req, res) => {
         })
       : null;
 
+    let devResetUrl: string | undefined;
     if (user) {
       const rawResetToken = crypto.randomBytes(24).toString('hex');
       const resetTokenHash = crypto.createHash('sha256').update(rawResetToken).digest('hex');
@@ -505,6 +539,24 @@ router.post('/forgot-password', loginRateLimit, async (req, res) => {
         where: { id: user.id },
         data: { resetTokenHash, resetTokenExpiresAt },
       });
+
+      // X2: actually deliver the reset link (previously stored but never sent).
+      const resetUrl = `${config.publicWebUrl}/reset-password?token=${rawResetToken}`;
+      const sent = await sendEmail(
+        user.email,
+        'Reset your BookIt! password',
+        `We received a password reset request for your BookIt! account.\n\nReset your password (link valid for 1 hour):\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
+        undefined,
+        buildResetEmailHtml(resetUrl),
+      );
+      if (
+        !sent &&
+        !config.isProduction &&
+        (process.env.NODE_ENV === 'test' || !isEmailConfigured())
+      ) {
+        logger.info({ resetUrl }, '[auth] DEV reset link (test mode or email unconfigured)');
+        devResetUrl = resetUrl;
+      }
     }
 
     const provider = user?.provider || pro?.provider || null;
@@ -531,10 +583,11 @@ router.post('/forgot-password', loginRateLimit, async (req, res) => {
     return res.json({
       success: true,
       message:
-        'If an account exists for this email address, password recovery instructions have been recorded. For workspace staff accounts, you may also contact your business administrator.',
+        'If an account exists for this email address, password recovery instructions have been sent. For workspace staff accounts, you may also contact your business administrator.',
       adminEmail,
       adminName,
       providerName,
+      ...(devResetUrl ? { devResetUrl } : {}),
     });
   } catch (err) {
     logger.error({ err }, '[auth] Forgot password error:');
@@ -602,6 +655,140 @@ router.post(
     }
   },
 );
+
+// ── POST /otp/send & /otp/verify (P3′ passwordless guest booking) ──
+router.post('/otp/send', loginRateLimit, validate(otpSendSchema), async (req, res) => {
+  try {
+    const email = String(req.body.email).toLowerCase().trim();
+    const since = new Date(Date.now() - 60 * 60 * 1000);
+    const recentSends = await prisma.emailOtpChallenge.count({
+      where: { email, createdAt: { gte: since } },
+    });
+    if (recentSends >= OTP_MAX_SENDS_PER_HOUR) {
+      return sendError(res, 429, 'Too many codes requested. Please try again later.', {
+        code: 'RATE_LIMITED',
+      });
+    }
+
+    const code = generateOtpCode();
+    await prisma.emailOtpChallenge.create({
+      data: {
+        email,
+        codeHash: hashOtpCode(code),
+        expiresAt: new Date(Date.now() + OTP_TTL_MS),
+      },
+    });
+
+    const sent = await sendEmail(
+      email,
+      `Your BookIt! code: ${code}`,
+      `Your BookIt! verification code is ${code}. It expires in 10 minutes.\n\nIf you did not request this code, you can ignore this email. Never share this code with anyone.`,
+      undefined,
+      buildOtpEmailHtml(code),
+    );
+    if (!sent) {
+      if (
+        !config.isProduction &&
+        (process.env.NODE_ENV === 'test' || !isEmailConfigured())
+      ) {
+        logger.info({ email, code }, '[auth] DEV OTP code (test mode or email unconfigured)');
+        return res.json({ success: true, devCode: code });
+      }
+      return sendError(
+        res,
+        503,
+        'Verification codes are temporarily unavailable. Please sign in instead.',
+        { code: 'OTP_UNAVAILABLE' },
+      );
+    }
+    return res.json({ success: true });
+  } catch (err) {
+    logger.error({ err }, '[auth] OTP send error:');
+    return internalError(res, 'sending verification code');
+  }
+});
+
+router.post('/otp/verify', loginRateLimit, validate(otpVerifySchema), async (req, res) => {
+  try {
+    const email = String(req.body.email).toLowerCase().trim();
+    const code = String(req.body.code).trim();
+
+    const challenge = await prisma.emailOtpChallenge.findFirst({
+      where: { email, consumedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!challenge) {
+      return badRequest(res, 'This code is invalid or has expired. Request a new code.');
+    }
+    if (challenge.attempts >= OTP_MAX_VERIFY_ATTEMPTS) {
+      return badRequest(res, 'Too many attempts. Request a new code.');
+    }
+    if (!verifyOtpHash(code, challenge.codeHash)) {
+      await prisma.emailOtpChallenge.update({
+        where: { id: challenge.id },
+        data: { attempts: { increment: 1 } },
+      });
+      return badRequest(res, 'This code is incorrect. Please try again.');
+    }
+    await prisma.emailOtpChallenge.update({
+      where: { id: challenge.id },
+      data: { consumedAt: new Date() },
+    });
+
+    // Verification IS registration IS login: find-or-create the verified account.
+    let user = await prisma.user.findUnique({ where: { email } });
+    if (!user) {
+      const derivedName = email
+        .split('@')[0]
+        .replace(/[._-]+/g, ' ')
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+      user = await prisma.user.create({
+        data: { email, fullName: derivedName, role: 'customer', emailVerifiedAt: new Date() },
+      });
+    } else if (!user.emailVerifiedAt) {
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { emailVerifiedAt: new Date() },
+      });
+    }
+
+    if (user.isBlocked) {
+      return sendError(
+        res,
+        403,
+        'Your account has been blocked due to a policy violation. Please contact support.',
+        { code: 'USER_BLOCKED' },
+      );
+    }
+
+    const token = signToken({
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      role: user.role,
+      providerId: user.providerId,
+      pwdEpoch: user.pwdEpoch,
+    });
+    res.cookie(AUTH_COOKIE_NAME, token, AUTH_COOKIE_OPTIONS);
+
+    logAudit({
+      entity: 'User',
+      entityId: user.id,
+      action: 'otp_login',
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      ipAddress: getClientIp(req),
+      providerId: user.providerId,
+    });
+
+    const userPayload = await buildUserPayload(user.id);
+    return res.json({ user: userPayload, token });
+  } catch (err) {
+    logger.error({ err }, '[auth] OTP verify error:');
+    return internalError(res, 'verifying code');
+  }
+});
 
 // ── DELETE /account (In-App Account & Personal Data Deletion — Apple 5.1.1(v) & Google Play) ──
 router.delete(
