@@ -11,7 +11,7 @@ import { logger } from './logger.js';
 import { broadcastEvent } from './sse.js';
 import config from './config.js';
 import { deliverWebPush } from './webPush.js';
-import { deliverEmail, buildNotificationHtml } from './emailService.js';
+import { deliverEmail, buildNotificationHtml, buildBookingEmailHtml } from './emailService.js';
 import { recordPushSent, recordPushFailed, recordPushTokensDeactivated } from './metrics.js';
 
 export interface NotifyInput {
@@ -300,7 +300,16 @@ async function deliverOutboxJob(job: {
   if (!job.skipEmail && job.email) {
     const path = typeof data.path === 'string' ? data.path : null;
     const ctaUrl = path ? `${config.publicWebUrl}${path}` : undefined;
-    const html = buildNotificationHtml(job.title, job.body, ctaUrl);
+    const rows = Array.isArray(data.rows) ? (data.rows as Array<[string, string]>) : null;
+    const html = rows
+      ? buildBookingEmailHtml({
+          title: job.title,
+          intro: typeof data.intro === 'string' ? data.intro : undefined,
+          rows,
+          ctaUrl,
+          ctaLabel: typeof data.ctaLabel === 'string' ? data.ctaLabel : undefined,
+        })
+      : buildNotificationHtml(job.title, job.body, ctaUrl);
     const emailOk = await sendEmail(job.email, job.title, job.body, undefined, html);
     if (emailOk) return 'email';
   }

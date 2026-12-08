@@ -168,6 +168,21 @@ describe('Sprint 2 — outbox delivery ladder (P4′)', () => {
     expect(job).toBeTruthy();
     expect(job!.status).toBe('pending');
 
+    // Provider "booking_new" email carries the rich card + dashboard CTA + contact.
+    let provJob: any = null;
+    const provDeadline = Date.now() + 5000;
+    while (!provJob && Date.now() < provDeadline) {
+      provJob = await prisma.notificationOutbox.findFirst({
+        where: { bookingId: booking.id, type: 'booking_new' },
+      });
+      if (!provJob) await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(provJob).toBeTruthy();
+    const provData = provJob!.data as any;
+    expect(provData.path).toBe('/dashboard/bookings');
+    expect(Array.isArray(provData.rows)).toBe(true);
+    expect(provData.rows.some(([l]: [string, string]) => l === 'Contact')).toBe(true);
+
     // No push capability and no Resend locally → delivery fails → backoff.
     await runOutboxTick();
     const after1 = await prisma.notificationOutbox.findUnique({ where: { id: job!.id } });

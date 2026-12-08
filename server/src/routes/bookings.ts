@@ -21,6 +21,7 @@ import { parsePagination, setPageHeaders } from '../pagination.js';
 import { validate, bulkBookingSchema, bookingCreateSchema, bookingAckSchema } from '../validation.js';
 import { normalizeIdempotencyKey, computeCustomerPrice } from '../bookingIntegrity.js';
 import { verifyBookingLink, bookingManagePath } from '../signedLinks.js';
+import { buildBookingEmailContext, formatDateHuman, formatTime12 } from '../bookingEmail.js';
 import { notifyUser, enqueueNotificationTx, broadcastNotificationRow } from '../notifications.js';
 import { computeProviderReport, csvEscape } from '../report.js';
 import {
@@ -35,6 +36,15 @@ import {
 const router = Router();
 
 const BOOKING_STATUSES = ['pending', 'confirmed', 'completed', 'cancelled', 'no_show'] as const;
+
+/** Lightweight provider location lookup for customer email cards. */
+async function providerAddress(providerId: string): Promise<string> {
+  const p = await prisma.provider.findUnique({
+    where: { id: providerId },
+    select: { street: true, city: true },
+  });
+  return [p?.street, p?.city].filter(Boolean).join(', ');
+}
 
 // ── GET /api/bookings/report & /api/bookings/report/export ──
 router.get('/report', requireAuth, async (req, res) => {
@@ -540,6 +550,15 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
       }
 
       // P4′ crash-safe: the customer confirmation commits WITH the booking.
+      const customerCtx = buildBookingEmailContext(
+        booking,
+        'customer',
+        booking.status === 'pending' ? 'pending' : 'confirmed',
+        {
+          managePath: bookingManagePath(booking),
+          address: [provider.street, provider.city].filter(Boolean).join(', '),
+        },
+      );
       const customerNotification =
         effectiveCustomerId || effectiveCustomerEmail
           ? await enqueueNotificationTx(tx, {
@@ -550,15 +569,15 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
                 booking.status === 'pending'
                   ? `Booking request sent to ${booking.providerName}`
                   : `Booking confirmed at ${booking.providerName}`,
-              body:
-                booking.status === 'pending'
-                  ? `Your request for ${booking.serviceName} on ${booking.date} at ${booking.startTime} is awaiting business approval.`
-                  : `You're booked for ${booking.serviceName} on ${booking.date} at ${booking.startTime}.`,
+              body: customerCtx.body,
               data: {
                 bookingId: booking.id,
                 providerId: booking.providerId,
                 status: booking.status,
-                path: bookingManagePath(booking),
+                path: customerCtx.path,
+                rows: customerCtx.rows,
+                intro: customerCtx.intro,
+                ctaLabel: customerCtx.ctaLabel,
               },
             })
           : null;
@@ -615,6 +634,11 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
     }
 
     if (!isManager) {
+      const providerCtx = buildBookingEmailContext(
+        created,
+        'provider',
+        created.status === 'pending' ? 'pending' : 'new',
+      );
       void notifyUser({
         providerId: created.providerId,
         type: 'booking_new',
@@ -622,8 +646,16 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
           created.status === 'pending'
             ? `Approval required: ${created.customerName}`
             : `New booking: ${created.customerName}`,
-        body: `${created.serviceName} on ${created.date} at ${created.startTime}.`,
-        data: { bookingId: created.id, providerId: created.providerId, status: created.status },
+        body: providerCtx.body,
+        data: {
+          bookingId: created.id,
+          providerId: created.providerId,
+          status: created.status,
+          path: providerCtx.path,
+          rows: providerCtx.rows,
+          intro: providerCtx.intro,
+          ctaLabel: providerCtx.ctaLabel,
+        },
       });
     }
 
@@ -772,13 +804,27 @@ router.post('/bulk', requireAuth, validate(bulkBookingSchema), async (req, res) 
         justification: `Scheduled ${result.createdList.length} advance bookings for ${first.customerName}`,
       });
       if (first.customerEmail || first.customerId) {
+        const seriesCtx = buildBookingEmailContext(first, 'customer', 'series', {
+          managePath: bookingManagePath(first),
+          address: [provider.street, provider.city].filter(Boolean).join(', '),
+          extraNote: `${result.createdList.length} sessions scheduled.`,
+        });
         void notifyUser({
           userId: first.customerId,
           email: first.customerEmail,
           type: 'booking_series_confirmed',
           title: `${result.createdList.length} appointments scheduled at ${provider.name}`,
-          body: `${first.serviceName} starting ${first.date} at ${first.startTime} (${result.createdList.length} sessions).`,
-          data: { seriesId, providerId, count: result.createdList.length },
+          body: seriesCtx.body,
+          data: {
+            seriesId,
+            providerId,
+            count: result.createdList.length,
+            bookingId: first.id,
+            path: seriesCtx.path,
+            rows: seriesCtx.rows,
+            intro: seriesCtx.intro,
+            ctaLabel: seriesCtx.ctaLabel,
+          },
         });
       }
     }
@@ -991,40 +1037,62 @@ async function handleUpdateBooking(req: Request, res: Response) {
     // Notify customer (and business when cancelled by customer) on approval / cancellation
     if (newStatus && newStatus !== existing.status) {
       if (newStatus === 'confirmed' && existing.status === 'pending') {
+        const approvedCtx = buildBookingEmailContext(updated, 'customer', 'approved', {
+          managePath: bookingManagePath(updated),
+          address: await providerAddress(updated.providerId),
+        });
         void notifyUser({
           userId: updated.customerId,
           email: updated.customerEmail,
           type: 'booking_approved',
           title: `Booking approved by ${updated.providerName}`,
-          body: `Your appointment for ${updated.serviceName} on ${updated.date} at ${updated.startTime} is confirmed.`,
+          body: approvedCtx.body,
           data: {
             bookingId: updated.id,
             providerId: updated.providerId,
             status: 'confirmed',
-            path: bookingManagePath(updated),
+            path: approvedCtx.path,
+            rows: approvedCtx.rows,
+            intro: approvedCtx.intro,
+            ctaLabel: approvedCtx.ctaLabel,
           },
         });
       } else if (newStatus === 'cancelled') {
+        const cancelledCtx = buildBookingEmailContext(updated, 'customer', 'cancelled', {
+          managePath: bookingManagePath(updated),
+          address: await providerAddress(updated.providerId),
+        });
         void notifyUser({
           userId: updated.customerId,
           email: updated.customerEmail,
           type: 'booking_cancelled',
           title: `Appointment cancelled — ${updated.providerName}`,
-          body: `Your booking for ${updated.serviceName} on ${updated.date} at ${updated.startTime} has been cancelled.`,
+          body: cancelledCtx.body,
           data: {
             bookingId: updated.id,
             providerId: updated.providerId,
             status: 'cancelled',
-            path: bookingManagePath(updated),
+            path: cancelledCtx.path,
+            rows: cancelledCtx.rows,
+            intro: cancelledCtx.intro,
+            ctaLabel: cancelledCtx.ctaLabel,
           },
         });
         if (!isManager) {
+          const cancelProvCtx = buildBookingEmailContext(updated, 'provider', 'cancelled_by_customer');
           void notifyUser({
             providerId: updated.providerId,
             type: 'booking_cancelled_by_customer',
             title: `Booking cancelled by ${updated.customerName}`,
-            body: `${updated.serviceName} on ${updated.date} at ${updated.startTime} was cancelled and the slot reopened.`,
-            data: { bookingId: updated.id, providerId: updated.providerId },
+            body: cancelProvCtx.body,
+            data: {
+              bookingId: updated.id,
+              providerId: updated.providerId,
+              path: cancelProvCtx.path,
+              rows: cancelProvCtx.rows,
+              intro: cancelProvCtx.intro,
+              ctaLabel: cancelProvCtx.ctaLabel,
+            },
           });
         }
       }
@@ -1138,6 +1206,15 @@ router.post('/:id/reschedule', optionalAuth, async (req, res) => {
       await tx.slot.update({ where: { id: target.id }, data: { bookingId: b.id } });
 
       // P4′ crash-safe: the reschedule confirmation commits WITH the swap.
+      const reschedProv = await tx.provider.findUnique({
+        where: { id: b.providerId },
+        select: { street: true, city: true },
+      });
+      const reschedCtx = buildBookingEmailContext(b, 'customer', 'rescheduled', {
+        managePath: bookingManagePath(b),
+        address: [reschedProv?.street, reschedProv?.city].filter(Boolean).join(', '),
+        extraNote: `Now ${formatDateHuman(b.date)} at ${formatTime12(b.startTime)}.`,
+      });
       const customerNotification =
         b.customerId || b.customerEmail
           ? await enqueueNotificationTx(tx, {
@@ -1145,12 +1222,15 @@ router.post('/:id/reschedule', optionalAuth, async (req, res) => {
               email: b.customerEmail,
               type: 'booking_rescheduled',
               title: `Appointment moved — ${b.providerName}`,
-              body: `Your ${b.serviceName} is now on ${b.date} at ${b.startTime}.`,
+              body: reschedCtx.body,
               data: {
                 bookingId: b.id,
                 providerId: b.providerId,
                 status: b.status,
-                path: bookingManagePath(b),
+                path: reschedCtx.path,
+                rows: reschedCtx.rows,
+                intro: reschedCtx.intro,
+                ctaLabel: reschedCtx.ctaLabel,
               },
             })
           : null;
@@ -1217,12 +1297,22 @@ router.post('/:id/reschedule', optionalAuth, async (req, res) => {
       });
     }
     if (!isManagerActor) {
+      const moveProvCtx = buildBookingEmailContext(updated, 'provider', 'rescheduled_by_customer', {
+        extraNote: `${formatTime12(existing.startTime)} → ${formatTime12(updated.startTime)}.`,
+      });
       void notifyUser({
         providerId: updated.providerId,
         type: 'booking_rescheduled_by_customer',
         title: `Booking moved: ${updated.customerName}`,
-        body: `${updated.serviceName} moved to ${updated.date} at ${updated.startTime}. The old slot reopened.`,
-        data: { bookingId: updated.id, providerId: updated.providerId },
+        body: moveProvCtx.body,
+        data: {
+          bookingId: updated.id,
+          providerId: updated.providerId,
+          path: moveProvCtx.path,
+          rows: moveProvCtx.rows,
+          intro: moveProvCtx.intro,
+          ctaLabel: moveProvCtx.ctaLabel,
+        },
       });
     }
     return res.json(afterObj);
@@ -1274,17 +1364,24 @@ router.post('/:id/remind', requireAuth, async (req, res) => {
       { providerId: updated.providerId, customerId: updated.customerId },
     );
 
+    const remindCtx = buildBookingEmailContext(updated, 'customer', 'reminder', {
+      managePath: bookingManagePath(updated),
+      address: await providerAddress(updated.providerId),
+    });
     void notifyUser({
       userId: updated.customerId,
       email: updated.customerEmail,
       providerId: updated.providerId,
       type: 'booking_reminder',
       title: `Reminder: ${updated.serviceName} at ${updated.providerName}`,
-      body: `You have an upcoming appointment on ${updated.date} at ${updated.startTime}.`,
+      body: remindCtx.body,
       data: {
         bookingId: updated.id,
         providerId: updated.providerId,
-        path: bookingManagePath(updated),
+        path: remindCtx.path,
+        rows: remindCtx.rows,
+        intro: remindCtx.intro,
+        ctaLabel: remindCtx.ctaLabel,
       },
     });
 

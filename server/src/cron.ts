@@ -13,6 +13,7 @@ import { isSlotExpiredByCutoff } from './overlap.js';
 import { broadcastEvent } from './sse.js';
 import { notifyUser, runOutboxTick } from './notifications.js';
 import { bookingManagePath } from './signedLinks.js';
+import { buildBookingEmailContext } from './bookingEmail.js';
 
 let cronTimer: NodeJS.Timeout | null = null;
 const INSTANCE_ID = `bt-node-${process.pid}-${Math.random().toString(36).slice(2, 7)}`;
@@ -85,19 +86,25 @@ export async function runBookingMaintenanceTick(): Promise<void> {
         { bookingId: b.id, providerId: b.providerId },
         { providerId: b.providerId, customerId: b.customerId },
       );
+      const remindCtx = buildBookingEmailContext(b, 'customer', 'reminder', {
+        managePath: bookingManagePath(b),
+      });
       void notifyUser({
         userId: b.customerId,
         email: b.customerEmail,
         providerId: b.providerId,
         type: 'booking_reminder',
         title: `Upcoming appointment at ${b.providerName}`,
-        body: `Reminder: ${b.serviceName} on ${b.date} at ${b.startTime}.`,
+        body: remindCtx.body,
         data: {
           bookingId: b.id,
           providerId: b.providerId,
           date: b.date,
           startTime: b.startTime,
-          path: bookingManagePath(b),
+          path: remindCtx.path,
+          rows: remindCtx.rows,
+          intro: remindCtx.intro,
+          ctaLabel: remindCtx.ctaLabel,
         },
       });
     }
@@ -183,12 +190,20 @@ export async function runBookingMaintenanceTick(): Promise<void> {
     });
     for (const b of unacked) {
       await prisma.booking.update({ where: { id: b.id }, data: { escalatedAt: new Date() } });
+      const unackedCtx = buildBookingEmailContext(b, 'provider', 'unacked');
       void notifyUser({
         providerId: b.providerId,
         type: 'booking_unacked',
         title: `Unseen booking: ${b.customerName} at ${b.startTime}`,
-        body: `${b.serviceName} today at ${b.startTime} has not been viewed. Open your dashboard to confirm awareness.`,
-        data: { bookingId: b.id, providerId: b.providerId },
+        body: unackedCtx.body,
+        data: {
+          bookingId: b.id,
+          providerId: b.providerId,
+          path: unackedCtx.path,
+          rows: unackedCtx.rows,
+          intro: unackedCtx.intro,
+          ctaLabel: unackedCtx.ctaLabel,
+        },
       });
     }
   } catch (err) {

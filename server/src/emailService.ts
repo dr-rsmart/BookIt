@@ -362,6 +362,30 @@ export function buildNotificationHtml(title: string, body: string, ctaUrl?: stri
   );
 }
 
+/** Rich booking details card — labeled rows + action button, BookIt branding. */
+export function buildBookingEmailHtml(opts: {
+  title: string;
+  intro?: string;
+  rows: Array<[string, string]>;
+  ctaUrl?: string;
+  ctaLabel?: string;
+}): string {
+  const rowsHtml = opts.rows
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:7px 14px 7px 0;font-size:12px;color:#6E5A64;white-space:nowrap;vertical-align:top;font-weight:700;">${escapeHtml(label)}</td><td style="padding:7px 0;font-size:14px;color:#291822;line-height:1.5;">${escapeHtml(value)}</td></tr>`,
+    )
+    .join('');
+  const intro = opts.intro
+    ? `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#291822;">${escapeHtml(opts.intro)}</p>`
+    : '';
+  const cta = opts.ctaUrl
+    ? `<div style="text-align:center;margin:22px 0 6px;"><a href="${escapeHtml(opts.ctaUrl)}" style="display:inline-block;padding:13px 28px;background-color:#EE361C;color:#FFFFFF;font-weight:700;font-size:14px;text-decoration:none;border-radius:999px;">${escapeHtml(opts.ctaLabel || 'View in BookIt!')}</a></div>`
+    : '';
+  const inner = `<h2 style="margin:0 0 12px;font-size:19px;color:#291822;">${escapeHtml(opts.title)}</h2>${intro}<div style="background-color:#FFF9F7;border:1px solid #F3DFD9;border-radius:12px;padding:8px 16px;"><table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">${rowsHtml}</table></div>${cta}`;
+  return emailShell(opts.title, inner);
+}
+
 /** OTP code email — ctp-now-style code box, BookIt branding. */
 export function buildOtpEmailHtml(code: string): string {
   const inner = `
