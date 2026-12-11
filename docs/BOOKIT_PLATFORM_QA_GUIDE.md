@@ -80,7 +80,7 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 - **Screenshot References:** `04_Login.png`, `05_Register.png`
 - **Features:**
   - `httpOnly` cookie-based JWT session authentication (`bt_token`).
-  - Self-service customer and business owner registration (defaults to `Password123` if left blank for quick onboarding, changeable anytime in Profile).
+  - Self-service customer registration with a password of your choice (changeable anytime in Profile). Business owners are onboarded by the BookIt! team and receive a unique one-time password that must be changed at first sign-in.
   - Self-service **Forgot Password** lookup that identifies the user's Business Administrator contact and flags the account for temporary password reset.
   - Prominent banners if a business account is suspended (`COMPANY_SUSPENDED`) or if a session was revoked (`SESSION_REVOKED`).
 
@@ -98,7 +98,7 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
   - **Availability (`/dashboard/availability`):** Single slot creation plus a **Bulk Slot Generator** (date, daily start/end window, slot length, weekly repeat, places per slot, and professional). A batch that overlaps existing availability is refused with **"Cannot add: some slots overlap existing availability."** — no duplicates are created. Restaurants open seat times for the whole restaurant (e.g. 40 seats per time). Sports venues also publish **Events & open play** here (date, time, courts and places); event courts are blocked from ordinary hire, and cancelling an event cancels its sign-ups.
   - **Pending reviews (`/dashboard`):** New customer reviews wait for the business to **Approve** or **Decline**; only approved reviews are public and count towards the rating.
   - **Services (`/dashboard/services`):** Create, edit, activate/deactivate, or delete services; assign specific professionals who perform each service.
-  - **Team (`/dashboard/team`):** Manage doctors, stylists, mechanics, dentists, therapists, and trainers with custom avatars and specialties.
+  - **Team (`/dashboard/team`):** Manage doctors, stylists, mechanics, dentists, therapists, and trainers with custom avatars and specialties. Adding a staff email creates a staff login with a secure **one-time password shown once** (they must change it at first sign-in); **Reset password** issues a new one-time password and signs them out everywhere. An email that already belongs to another BookIt! account (a customer, another business or a platform operator) can't be added as staff.
   - **Business Profile (`/dashboard/profile`):** Update business name, category, tagline, description, cover image, South African address, and 7-day working hours, or publish/unpublish (`Published` vs. `Draft`). Category settings also live here:
     - **Places** (chairs, rooms, bays, tables…) are **off by default**; switch them on to add, rename or remove your own.
     - **Paid extras** — your own names and ZAR prices; customers see no extras question when none are listed.
@@ -204,7 +204,8 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 
 | Symptom / Error Message | Platform | Root Cause | Resolution Steps |
 | --- | --- | --- | --- |
-| **"Session Ended — Your password was recently changed or your session was revoked"** | All | Your password was changed on another device (incrementing `pwdEpoch`) or an admin reset your password. | Sign in again with your updated password (or `Password123` if reset by an administrator). |
+| **"Session Ended — Your password was recently changed or your session was revoked"** | All | Your password was changed on another device (incrementing `pwdEpoch`) or an admin reset your password. | Sign in again with your updated password, or with the one-time password your business administrator gave you after a reset (you'll be asked to choose a new one). |
+| **"This email already belongs to another BookIt! account"** (`409 EMAIL_BELONGS_TO_ANOTHER_ACCOUNT`) | All | A business tried to add a staff member using an email that is already a customer, another business's account or a platform operator. | Expected safety behaviour — ask the staff member for a different (work) email for their staff login. |
 | **"Business Account Suspended"** banner on Login | All | A Platform Master suspended the business workspace (`isActive: false`). | Contact Platform Support (`support@bookit.co.za` or `+27 11 555 0100`) to restore tenant billing/compliance status. |
 | **"This time slot has just been booked by someone else"** (`409 SLOT_UNAVAILABLE`) | All | Another customer completed their booking for that exact slot moments before you submitted. | Pick another open time slot from Step 3 of the Booking Wizard; the slot list refreshes automatically. |
 | **Top-right badge stays on `Sync` instead of `Live`** | Android / iOS | Device is offline, on a restricted corporate firewall blocking `text/event-stream`, or in Low Data / Battery Saver mode. | Verify internet connectivity and disable Battery Saver for the browser/app. Standard API actions still work normally while in `Sync` mode. |
@@ -218,7 +219,9 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 
 ## 9. Demo Personas & Reference Credentials
 
-All standard demo accounts use password **`Password123`** (Platform Master operator accounts `ricardo@smartpatel.tech`, `raees@smartpatel.tech` and `hassen@smartpatel.tech` use `ChangeMe123!`):
+> **Local/demo seed only.** These shared passwords exist only in databases created by the demo seed. Accounts can't *keep* them — users are prompted to choose a new password. In production, operator accounts are provisioned from `OPERATOR_INITIAL_PASSWORD`, and staff and onboarded business admins always receive a unique one-time password.
+
+All standard demo accounts use password **`Password123`** (Platform Master operator accounts `ricardo@smartpatel.tech`, `raees@smartpatel.tech` and `hassen@smartpatel.tech` use `ChangeMe123!` in the local seed):
 
 | Persona / Business | Email | Alias Email | Role | Default Password |
 | --- | --- | --- | --- | --- |
