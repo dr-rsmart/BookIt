@@ -29,6 +29,7 @@ import {
   professionalsApi,
   reviewsApi,
   slotsApi,
+  apiAssetUrl,
   type ProviderRecord,
   type ServiceRecord,
   type ProfessionalRecord,
@@ -38,7 +39,7 @@ import {
 import { Badge, Button, DialogModal, Input, Label, Select, Textarea, Skeleton } from '../components/ui';
 import {
   getCategoryMeta,
-  resolveCategoryTemplate,
+  resolveBusinessTemplate,
   formatDuration,
   formatZAR,
   formatTime12,
@@ -146,7 +147,7 @@ export default function ProviderDetail() {
   }
 
   const { Icon, label } = getCategoryMeta(provider.category);
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
   const isHealthcareProvider =
     template.id === 'Healthcare' ||
     provider.category === 'Doctor' ||
@@ -344,6 +345,19 @@ export default function ProviderDetail() {
             </section>
           )}
 
+          {provider.menu_pdf_url && (
+            <section>
+              <a
+                href={apiAssetUrl(provider.menu_pdf_url)}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 rounded-full border border-primary/25 bg-primary/5 px-4 py-2 text-sm font-medium text-primary transition hover:bg-primary/10"
+              >
+                <FileText className="h-4 w-4" /> View menu
+              </a>
+            </section>
+          )}
+
           <section>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-xl text-foreground">Customer reviews</h2>
@@ -393,6 +407,45 @@ export default function ProviderDetail() {
                       <p className="mt-2 text-[11px] text-muted-foreground">
                         {formatDateHuman(rev.created_date.slice(0, 10))}
                       </p>
+                      {canManage && rev.status !== 'published' && (
+                        <p className="mt-2 inline-flex rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+                          {rev.status === 'pending'
+                            ? 'Pending approval — not public yet'
+                            : rev.status === 'declined'
+                              ? 'Declined — not public'
+                              : 'Hidden — not public'}
+                        </p>
+                      )}
+                      {canManage &&
+                        (rev.status === 'pending' || rev.status === 'declined' || rev.status === 'hidden') && (
+                        <div className="mt-3 flex gap-2">
+                          <Button
+                            size="sm"
+                            className="rounded-full"
+                            onClick={async () => {
+                              await reviewsApi.setStatus(rev.id, 'published');
+                              toast.success('Review approved and published.');
+                              void loadData();
+                            }}
+                          >
+                            Approve
+                          </Button>
+                          {rev.status === 'pending' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="rounded-full"
+                              onClick={async () => {
+                                await reviewsApi.setStatus(rev.id, 'declined');
+                                toast.success('Review declined — it stays private.');
+                                void loadData();
+                              }}
+                            >
+                              Decline
+                            </Button>
+                          )}
+                        </div>
+                      )}
                       {rev.reply && (
                         <div className="mt-3 rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs">
                           <p className="font-semibold text-foreground">

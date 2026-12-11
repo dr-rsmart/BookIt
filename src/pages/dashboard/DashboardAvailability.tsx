@@ -20,6 +20,7 @@ import {
 import { useMyProvider } from '../../hooks/useMyProvider';
 import { useSSE } from '../../hooks/useSSE';
 import DashboardSubNav from '../../components/dashboard/DashboardSubNav';
+import VenueEventsPanel from '../../components/dashboard/VenueEventsPanel';
 import { Button, Input, Select, Label, ConfirmDialog, Spinner } from '../../components/ui';
 import {
   cn,
@@ -29,7 +30,7 @@ import {
   minutesToTime,
   formatDateHuman,
   formatTime12,
-  resolveCategoryTemplate,
+  resolveBusinessTemplate,
   isSlotExpiredByCutoff,
   type CategoryTemplateSpec,
 } from '../../lib/utils';
@@ -59,6 +60,7 @@ function SlotGenerator({
   const [slotLength, setSlotLength] = useState('30');
   const [repeatWeeks, setRepeatWeeks] = useState('1');
   const [cutoffMinutes, setCutoffMinutes] = useState(() => String(defaultCutoffMinutes ?? 15));
+  const [capacity, setCapacity] = useState('1');
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState('');
 
@@ -69,16 +71,27 @@ function SlotGenerator({
     }
   }, [team, professionalId]);
 
+  const isRestaurant = template.id === 'Restaurants & Cafes';
+
+  // Restaurants open seats for the whole restaurant (pooled), so section choice is hidden
+  // (the first section record holds the pool) and the seat default is restaurant-sized.
+  useEffect(() => {
+    if (isRestaurant) setCapacity((prev) => (prev === '1' ? '40' : prev));
+  }, [isRestaurant]);
+
   return (
     <div className="rounded-3xl border border-border bg-card p-5 sm:p-6">
-      <h2 className="font-display text-lg text-foreground">Open up time slots</h2>
+      <h2 className="font-display text-lg text-foreground">
+        {isRestaurant ? 'Open reservation times' : 'Open up time slots'}
+      </h2>
       <p className="mt-1 text-sm text-muted-foreground">
-        Choose a {template.terminology.teamSingular.toLowerCase()} and a time range — we’ll split it
-        into bookable slots.
+        {isRestaurant
+          ? 'Choose a time range and the total seats for the whole restaurant at each time.'
+          : `Choose a ${template.terminology.teamSingular.toLowerCase()} and a time range — we’ll split it into bookable slots.`}
       </p>
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <div>
+        <div className={isRestaurant ? 'hidden' : undefined}>
           <Label htmlFor="slot-pro">{template.terminology.teamSingular}</Label>
           <Select
             id="slot-pro"
@@ -95,7 +108,7 @@ function SlotGenerator({
           </Select>
         </div>
 
-        <div>
+        <div className={isRestaurant ? 'hidden' : undefined}>
           <Label htmlFor="slot-service">{template.terminology.serviceSingular}</Label>
           <Select
             id="slot-service"
@@ -106,6 +119,9 @@ function SlotGenerator({
               const svc = services.find((s) => s.id === val);
               if (svc?.duration_minutes && SLOT_LENGTHS.includes(Number(svc.duration_minutes))) {
                 setSlotLength(String(svc.duration_minutes));
+              }
+              if (svc?.kind === 'group') {
+                setCapacity(String(svc.capacity ?? 1));
               }
             }}
             className="mt-2"
@@ -201,6 +217,26 @@ function SlotGenerator({
             (e.g. 15 min means a 09:30 slot disappears at 09:16).
           </p>
         </div>
+
+        <div>
+          <Label htmlFor="slot-capacity">
+            {template.id === 'Restaurants & Cafes' ? 'Seats at each time' : 'Places per slot'}
+          </Label>
+          <Input
+            id="slot-capacity"
+            type="number"
+            min="1"
+            max="1000"
+            value={capacity}
+            onChange={(e) => setCapacity(e.target.value)}
+            className="mt-2"
+          />
+          <p className="mt-1 text-xs text-muted-foreground">
+            {template.id === 'Restaurants & Cafes'
+              ? 'Total seat capacity for each reservation time. Bookings reduce seats by party size.'
+              : 'Use more than 1 for group classes with limited places. 1 = exclusive booking.'}
+          </p>
+        </div>
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -220,6 +256,7 @@ function SlotGenerator({
               0,
               Math.min(1440, Math.round(Number(cutoffMinutes === '' ? 15 : cutoffMinutes) || 0)),
             );
+            const parsedCapacity = Math.max(1, Math.min(1000, Math.round(Number(capacity) || 1)));
             setMessage('');
             setSubmitting(true);
 
@@ -232,6 +269,7 @@ function SlotGenerator({
               start_time: string;
               end_time: string;
               cutoff_minutes: number;
+              capacity: number;
               status: string;
             }> = [];
 
@@ -250,6 +288,7 @@ function SlotGenerator({
                   start_time: minutesToTime(cursor),
                   end_time: minutesToTime(cursor + stepMin),
                   cutoff_minutes: parsedCutoff,
+                  capacity: parsedCapacity,
                   status: 'open',
                 });
               }
@@ -277,7 +316,9 @@ function SlotGenerator({
         </Button>
 
         {team.length === 0 && (
-          <span className="text-sm text-muted-foreground">Add a professional first.</span>
+          <span className="text-sm text-muted-foreground">
+            Add a {template.terminology.teamSingular.toLowerCase()} first (Team page).
+          </span>
         )}
         {message && <span className="text-sm text-muted-foreground">{message}</span>}
       </div>
@@ -376,7 +417,7 @@ export default function DashboardAvailability() {
     void loadAll(provider.id);
   };
   const proName = (proId: string) => team.find((p) => p.id === proId)?.name || 'Unassigned';
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
 
   return (
     <div>
@@ -398,6 +439,10 @@ export default function DashboardAvailability() {
           template={template}
           onCreated={refresh}
         />
+
+        {template.id === 'Sport Facilities' && (
+          <VenueEventsPanel providerId={provider.id} courts={team} />
+        )}
 
         <section>
           <div className="flex items-end justify-between gap-4">
@@ -434,6 +479,9 @@ export default function DashboardAvailability() {
                         </span>
                         <span className="text-muted-foreground">
                           {proName(slot.professional_id)} · {slot.status}
+                          {(slot.capacity ?? 1) > 1
+                            ? ' · ' + (slot.seats_booked ?? 0) + '/' + slot.capacity + ' filled'
+                            : ''}
                           {slot.status === 'open' && (slot.cutoff_minutes ?? 0) > 0
                             ? ` · ${slot.cutoff_minutes}m cutoff`
                             : ''}

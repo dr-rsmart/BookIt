@@ -6,6 +6,7 @@
  */
 
 import prisma from './prisma.js';
+import { inferTemplateId } from './serializers.js';
 
 export function csvEscape(val: unknown): string {
   const s = val == null ? '' : String(val);
@@ -24,6 +25,47 @@ export async function computeProviderReport(providerId: string, fromDate: string
     orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
     take: 5000,
   });
+
+  const provider = await prisma.provider.findUnique({
+    where: { id: providerId },
+    select: { category: true, templateId: true, dailyVehicleLimit: true },
+  });
+  const templateId = inferTemplateId(provider?.category, provider?.templateId);
+
+  // Pooled capacity (restaurant seat times, group classes) and venue events in range.
+  const [capacitySlots, events] = await Promise.all([
+    prisma.slot.findMany({
+      where: { providerId, date: { gte: fromDate, lte: toDate }, capacity: { gt: 1 } },
+      select: { capacity: true, seatsBooked: true },
+    }),
+    prisma.venueEvent.findMany({
+      where: { providerId, date: { gte: fromDate, lte: toDate }, status: 'published' },
+      include: { _count: { select: { signups: true } } },
+      orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+    }),
+  ]);
+  const seatsOffered = capacitySlots.reduce((s, sl) => s + Math.max(1, sl.capacity ?? 1), 0);
+  const seatsFilled = capacitySlots.reduce((s, sl) => s + Math.max(0, sl.seatsBooked ?? 0), 0);
+
+  // Category requirement: booking count stays separate from seats/places filled.
+  const capacity = {
+    guests: 0,
+    participants: 0,
+    vehicles: 0,
+    vehiclesByDay: [] as Array<{ date: string; count: number; limit: number; remaining: number | null }>,
+    seatsOffered,
+    seatsFilled,
+    seatsRemaining: Math.max(0, seatsOffered - seatsFilled),
+    events: events.map((e) => ({
+      id: e.id,
+      name: e.name,
+      date: e.date,
+      capacity: e.capacity,
+      filled: e._count.signups,
+      remaining: Math.max(0, e.capacity - e._count.signups),
+    })),
+  };
+  const vehicleDayMap = new Map<string, number>();
 
   const totals = {
     total: bookings.length,
@@ -89,6 +131,22 @@ export async function computeProviderReport(providerId: string, fromDate: string
     }
 
     if (b.status !== 'cancelled') {
+      const meta =
+        b.metadata && typeof b.metadata === 'object' && !Array.isArray(b.metadata)
+          ? (b.metadata as Record<string, unknown>)
+          : {};
+      const isPlaceBooking =
+        Boolean(meta.event_id) ||
+        (Array.isArray(meta.capacity_slot_ids) && meta.capacity_slot_ids.length > 0);
+      if (templateId === 'Restaurants & Cafes') {
+        capacity.guests += Math.max(1, Math.round(Number(meta.party_size) || 1));
+      } else if (isPlaceBooking) {
+        // Only class/event places count as participants — private sessions do not.
+        capacity.participants += 1;
+      } else if (templateId === 'Automotive') {
+        capacity.vehicles += 1;
+        vehicleDayMap.set(b.date, (vehicleDayMap.get(b.date) || 0) + 1);
+      }
       const hr = parseInt(String(b.startTime || '00:00').split(':')[0], 10);
       if (!Number.isNaN(hr) && hr >= 0 && hr < 24) {
         hourCounts[hr].count += 1;
@@ -135,6 +193,14 @@ export async function computeProviderReport(providerId: string, fromDate: string
     totals.cancellationRate = Math.round((totals.cancelled / totals.total) * 1000) / 10;
   }
 
+  const vehicleLimit = Math.max(0, provider?.dailyVehicleLimit ?? 0);
+  capacity.vehiclesByDay = Array.from(vehicleDayMap, ([date, count]) => ({
+    date,
+    count,
+    limit: vehicleLimit,
+    remaining: vehicleLimit > 0 ? Math.max(0, vehicleLimit - count) : null,
+  })).sort((a, b) => a.date.localeCompare(b.date));
+
   const clients = Array.from(clientMap.values()).sort(
     (a, b) => b.visits - a.visits || b.revenue - a.revenue,
   );
@@ -144,6 +210,7 @@ export async function computeProviderReport(providerId: string, fromDate: string
     from: fromDate,
     to: toDate,
     totals,
+    capacity,
     uniqueClients: clients.length,
     repeatClientCount,
     byDay: Array.from(dayMap.values()),

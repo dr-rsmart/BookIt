@@ -17,7 +17,6 @@ import {
   ArrowRight,
   CheckCircle2,
   MapPin,
-  Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { bookingsApi, type BookingRecord } from '../../services/api';
@@ -37,10 +36,13 @@ export default function CategoryWorkspaceBoard({
   template,
   bookings,
   onChange,
+  resources = [],
 }: {
   template: CategoryTemplateSpec;
   bookings: BookingRecord[];
   onChange: () => void;
+  /** Owner-defined place labels; empty when the business keeps places off. */
+  resources?: string[];
 }) {
   const [viewMode, setViewMode] = useState<'board' | 'list'>('board');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -95,15 +97,11 @@ export default function CategoryWorkspaceBoard({
     }
   };
 
-  // Compute resource utilisation across `template.defaultResources`
-  const resourceUsage = template.defaultResources.map((resName, idx) => {
-    const assigned = bookings.filter((b) => {
-      if (b.metadata?.resource_label) {
-        return String(b.metadata.resource_label) === resName;
-      }
-      // Deterministically distribute unassigned active bookings for visual board balance
-      return idx === 0 && bookings.length > 0 && !b.metadata?.resource_label;
-    });
+  // Utilisation across the owner's own places — only bookings actually assigned there.
+  const resourceUsage = resources.map((resName) => {
+    const assigned = bookings.filter(
+      (b) => String(b.metadata?.resource_label ?? '') === resName,
+    );
     return {
       name: resName,
       count: assigned.length,
@@ -289,6 +287,7 @@ export default function CategoryWorkspaceBoard({
 
                             {/* Resource / Bay / Room assignment + Next stage action */}
                             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                              {resources.length > 0 && (
                               <Select
                                 aria-label={`Assign ${template.terminology.resourceSingular}`}
                                 value={String(b.metadata?.resource_label || '')}
@@ -299,12 +298,13 @@ export default function CategoryWorkspaceBoard({
                                 <option value="">
                                   Assign {template.terminology.resourceSingular.toLowerCase()}…
                                 </option>
-                                {template.defaultResources.map((res) => (
+                                {resources.map((res) => (
                                   <option key={res} value={res}>
                                     {res}
                                   </option>
                                 ))}
                               </Select>
+                              )}
 
                               {nextStage ? (
                                 <Button
@@ -334,95 +334,51 @@ export default function CategoryWorkspaceBoard({
           )}
         </div>
 
-        {/* Right-Hand Operational Context Panel (`<Category> 1.jpeg`) */}
-        <aside className="space-y-4">
-          <div className="rounded-3xl border border-border bg-card p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-base text-foreground">
-                {template.sidePanelTitle}
-              </h3>
-              <MapPin className="h-4 w-4 text-primary" />
-            </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {template.sidePanelSubtitle}
-            </p>
+        {/* Right-hand context panel — only when the business manages its own places */}
+        {resources.length > 0 && (
+          <aside className="space-y-4">
+            <div className="rounded-3xl border border-border bg-card p-5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-base text-foreground">
+                  Your {template.terminology.resourcePlural.toLowerCase()} today
+                </h3>
+                <MapPin className="h-4 w-4 text-primary" />
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Bookings assigned to each of the places you set up.
+              </p>
 
-            <div className="mt-4 space-y-2.5">
-              {resourceUsage.map((res) => (
-                <div
-                  key={res.name}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-background px-3.5 py-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-foreground">{res.name}</p>
-                    <p className="truncate text-[11px] text-muted-foreground">
-                      {res.activeCustomer
-                        ? `${res.activeCustomer} · ${res.activeService}`
-                        : `Open ${template.terminology.resourceSingular.toLowerCase()}`}
-                    </p>
-                  </div>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold',
-                      res.count > 0
-                        ? 'bg-primary/10 text-primary'
-                        : 'bg-secondary text-muted-foreground',
-                    )}
+              <div className="mt-4 space-y-2.5">
+                {resourceUsage.map((res) => (
+                  <div
+                    key={res.name}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-border/80 bg-background px-3.5 py-2.5 text-xs"
                   >
-                    {res.count > 0 ? `${res.count} active` : 'Ready'}
-                  </span>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-foreground">{res.name}</p>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {res.activeCustomer
+                          ? res.activeCustomer + ' · ' + res.activeService
+                          : 'Open ' + template.terminology.resourceSingular.toLowerCase()}
+                      </p>
+                    </div>
+                    <span
+                      className={cn(
+                        'shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold',
+                        res.count > 0
+                          ? 'bg-primary/10 text-primary'
+                          : 'bg-secondary text-muted-foreground',
+                      )}
+                    >
+                      {res.count > 0 ? res.count + ' active' : 'Ready'}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
+          </aside>
+        )}
 
-          <div className="rounded-3xl border border-primary/20 bg-primary/[0.03] p-5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-primary">
-              <Sparkles className="h-3.5 w-3.5" />
-              Template terminology
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Your public booking page and workspace use{' '}
-              <strong className="text-foreground">{template.title}</strong> labels:
-            </p>
-
-            <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
-                <dt className="text-[10px] uppercase text-muted-foreground">Team</dt>
-                <dd className="font-medium text-foreground">{template.terminology.teamPlural}</dd>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
-                <dt className="text-[10px] uppercase text-muted-foreground">Offering</dt>
-                <dd className="font-medium text-foreground">
-                  {template.terminology.serviceSingular}
-                </dd>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
-                <dt className="text-[10px] uppercase text-muted-foreground">Resource</dt>
-                <dd className="font-medium text-foreground">
-                  {template.terminology.resourceSingular}
-                </dd>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-card px-3 py-2">
-                <dt className="text-[10px] uppercase text-muted-foreground">Customer</dt>
-                <dd className="font-medium text-foreground">
-                  {template.terminology.customerSingular}
-                </dd>
-              </div>
-            </dl>
-
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {template.featureChips.map((chip) => (
-                <span
-                  key={chip}
-                  className="rounded-full border border-primary/25 bg-primary/10 px-2.5 py-0.5 text-[10px] font-medium text-primary"
-                >
-                  {chip}
-                </span>
-              ))}
-            </div>
-          </div>
-        </aside>
       </div>
     </div>
   );

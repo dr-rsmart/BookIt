@@ -20,6 +20,7 @@ import type {
   BookingReport,
   MasterUserItem,
   SessionErrorCode,
+  VenueEventRecord,
 } from '../../contracts';
 
 export type {
@@ -36,6 +37,7 @@ export type {
   BookingReport,
   MasterUserItem,
   SessionErrorCode,
+  VenueEventRecord,
 };
 
 export class ApiError extends Error {
@@ -68,6 +70,11 @@ const API_BASE_URL =
     ((import.meta as any).env.VITE_API_BASE_URL ||
       (import.meta as any).env.EXPO_PUBLIC_API_URL)) ||
   '';
+
+/** Absolute URL for a served API path (e.g. a restaurant's /api/providers/:id/menu.pdf). */
+export function apiAssetUrl(path: string): string {
+  return /^https?:\/\//i.test(path) ? path : `${API_BASE_URL}${path}`;
+}
 
 export function setAuthBearerToken(token: string | null): void {
   bearerToken = token;
@@ -257,6 +264,14 @@ export const providersApi = {
       method: 'PATCH',
       body: JSON.stringify(data),
     }),
+  dayCapacity: (id: string, date: string) =>
+    request<{
+      booked: number;
+      limit: number;
+      available: number | null;
+      drop_off_start: string;
+      drop_off_end: string;
+    }>(`/providers/${encodeURIComponent(id)}/day-capacity?date=${encodeURIComponent(date)}`),
   report: (
     id: string,
     data: {
@@ -337,6 +352,10 @@ export const slotsApi = {
     date_gte?: string;
     status?: string;
     limit?: number;
+    /** Only show starts where the person is free for this many minutes (+ buffer). */
+    service_minutes?: number;
+    /** Restaurants: only show times with at least this many seats left. */
+    party_size?: number;
   }) => {
     const qs = new URLSearchParams({ provider_id: params.provider_id });
     if (params.professional_id) qs.set('professional_id', params.professional_id);
@@ -345,6 +364,8 @@ export const slotsApi = {
     if (params.date_gte) qs.set('date_gte', params.date_gte);
     if (params.status) qs.set('status', params.status);
     if (params.limit) qs.set('limit', String(params.limit));
+    if (params.service_minutes) qs.set('service_minutes', String(params.service_minutes));
+    if (params.party_size) qs.set('party_size', String(params.party_size));
     return request<{ items: SlotRecord[] }>(`/slots?${qs.toString()}`);
   },
   nextAvailable: (params: {
@@ -366,6 +387,7 @@ export const slotsApi = {
       start_time: string;
       end_time: string;
       cutoff_minutes?: number;
+      capacity?: number;
       status?: string;
     }>,
   ) =>
@@ -482,6 +504,8 @@ export const bookingsApi = {
       notes?: string;
       status?: 'pending' | 'confirmed';
     }>;
+    /** Category details shared by every occurrence (validated like single bookings). */
+    metadata?: Record<string, unknown>;
   }) =>
     request<{
       series_id: string;
@@ -562,6 +586,37 @@ export const bookingsApi = {
       body: JSON.stringify(data),
     }),
   listIncidents: () => request<{ items: unknown[] }>('/bookings/incidents'),
+};
+
+// ── Venue Events API (Sport Facilities: tournaments & open play) ──
+export const venueEventsApi = {
+  list: (providerId: string) =>
+    request<{ items: VenueEventRecord[] }>(
+      `/venue-events?provider_id=${encodeURIComponent(providerId)}`,
+    ),
+  create: (data: {
+    provider_id: string;
+    name: string;
+    date: string;
+    start_time: string;
+    end_time: string;
+    court_ids?: string[];
+    court_labels?: string[];
+    capacity?: number;
+    price?: number | null;
+    notes?: string;
+  }) =>
+    request<VenueEventRecord>('/venue-events', { method: 'POST', body: JSON.stringify(data) }),
+  update: (id: string, data: Partial<VenueEventRecord> & { status?: string }) =>
+    request<VenueEventRecord>(`/venue-events/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  signup: (id: string) =>
+    request<{ signup_id: string; booking: BookingRecord }>(
+      `/venue-events/${encodeURIComponent(id)}/signup`,
+      { method: 'POST' },
+    ),
 };
 
 // ── Audit API ──
@@ -761,7 +816,7 @@ export const reviewsApi = {
       method: 'PATCH',
       body: JSON.stringify({ reply }),
     }),
-  setStatus: (id: string, status: 'published' | 'hidden') =>
+  setStatus: (id: string, status: 'pending' | 'published' | 'hidden' | 'declined') =>
     request<ReviewRecord>(`/reviews/${encodeURIComponent(id)}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),

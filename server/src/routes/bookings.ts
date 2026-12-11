@@ -10,11 +10,23 @@ import { Prisma } from '@prisma/client';
 import prisma from '../prisma.js';
 import { logger } from '../logger.js';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
-import { serializeBooking } from '../serializers.js';
+import { serializeBooking, inferTemplateId } from '../serializers.js';
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
 import { broadcastEvent } from '../sse.js';
 import { businessNow } from '../timezone.js';
 import { isSlotExpiredByCutoff } from '../overlap.js';
+import {
+  addMinutes,
+  minutesBetween,
+  conflictsWithBookings,
+  courtBlockedByEvent,
+  validateCategoryMetadata,
+  claimExclusiveWindow,
+  claimSeats,
+  claimPooledSeats,
+  pickFreeProfessional,
+  releaseBookingHold,
+} from '../availability.js';
 import { recordBookingCreated, recordBookingCancelled } from '../metrics.js';
 import { canManageProvider, canMutateBooking, isBusinessStaff } from '../tenantPolicy.js';
 import { parsePagination, setPageHeaders } from '../pagination.js';
@@ -338,6 +350,25 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
 
     const isManager = await canManageProvider(authUser, providerId);
 
+    // Category-requirement rules resolved from the business template + settings.
+    const templateId = inferTemplateId(provider.category, provider.templateId);
+    const isRestaurant = templateId === 'Restaurants & Cafes';
+    const isAutomotive = templateId === 'Automotive';
+    const isSports = templateId === 'Sport Facilities';
+    const bufferMinutes = Math.max(0, provider.bookingBufferMinutes ?? 0);
+    const bodyMeta =
+      body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+        ? (body.metadata as Record<string, unknown>)
+        : {};
+
+    // Same required details on public AND staff-entered bookings (job address,
+    // vehicle reg/VIN/mileage/reason, restaurant party size).
+    const metaError = validateCategoryMetadata(templateId, bodyMeta);
+    if (metaError) return badRequest(res, metaError);
+    const partySize = isRestaurant
+      ? Math.max(1, Math.min(100, Math.round(Number(bodyMeta.party_size) || 1)))
+      : 1;
+
     // P1: intent-time idempotency key — network retries replay the original booking.
     idempotencyKey = normalizeIdempotencyKey(
       req.headers['idempotency-key'] ?? body.idempotency_key,
@@ -347,7 +378,8 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
     // closes the slotless/custom-time availability bypass.
     if (!isManager) {
       if (!slotId) return badRequest(res, 'Please select an available time slot.');
-      if (!serviceId) return badRequest(res, 'Please select a service.');
+      // Restaurants book a time; sports venues book a court — no service required.
+      if (!serviceId && !isRestaurant && !isSports) return badRequest(res, 'Please select a service.');
     }
 
     if (idempotencyKey) {
@@ -407,15 +439,43 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
       if (!targetSlotPre || targetSlotPre.providerId !== providerId) {
         return notFound(res, 'Time slot');
       }
-      const authoritativeServiceId = String(targetSlotPre.serviceId || serviceId);
-      const service = await prisma.service.findUnique({
-        where: { id: authoritativeServiceId },
-      });
-      if (!service || service.providerId !== providerId || !service.active) {
+      const authoritativeServiceId = targetSlotPre.serviceId || serviceId || null;
+      if (authoritativeServiceId) {
+        const service = await prisma.service.findUnique({
+          where: { id: String(authoritativeServiceId) },
+        });
+        if (!service || service.providerId !== providerId || !service.active) {
+          return badRequest(res, 'The selected service is not available at this business.');
+        }
+        serviceId = service.id;
+        price = computeCustomerPrice(
+          service.price,
+          body.metadata,
+          Array.isArray(provider.addons) ? provider.addons : [],
+        );
+      } else if (isRestaurant || isSports) {
+        // Restaurant times and plain court hire are provider-level; no service record needed.
+        serviceId = null;
+        price = computeCustomerPrice(
+          null,
+          body.metadata,
+          Array.isArray(provider.addons) ? provider.addons : [],
+        );
+      } else {
         return badRequest(res, 'The selected service is not available at this business.');
       }
-      serviceId = service.id;
-      price = computeCustomerPrice(service.price, body.metadata);
+    }
+
+    // The chosen service's real length drives exclusive bookings (barber, practitioner, court).
+    let serviceDurationMinutes: number | null = null;
+    if (serviceId) {
+      const svcForLength = await prisma.service.findUnique({
+        where: { id: String(serviceId) },
+        select: { providerId: true, durationMinutes: true },
+      });
+      if (svcForLength && svcForLength.providerId === providerId) {
+        serviceDurationMinutes = Math.max(5, svcForLength.durationMinutes || 0);
+      }
     }
 
     const { dateStr: nowDateStr, timeStr: nowTimeStr } = businessNow();
@@ -423,6 +483,13 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
     const { booking: created, customerNotification } = await prisma.$transaction(async (tx) => {
       let resolvedSlotId: string | null = slotId ? String(slotId) : null;
       let authoritativeProName: string | null = null;
+      let capacitySlotIds: string[] = [];
+      let capacityClaims: Array<{ id: string; seats: number }> = [];
+      let coveredSlotIds: string[] = [];
+      const loadDayEvents = (d: string) =>
+        isSports
+          ? tx.venueEvent.findMany({ where: { providerId, date: d, status: 'published' } })
+          : Promise.resolve([]);
 
       if (resolvedSlotId) {
         const targetSlot = await tx.slot.findUnique({ where: { id: resolvedSlotId } });
@@ -454,57 +521,201 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
           );
         }
 
-        // Atomic check-and-set update: ensures only ONE concurrent transaction claims the slot
-        const claimed = await tx.slot.updateMany({
-          where: {
-            id: resolvedSlotId,
-            status: 'open',
-          },
-          data: {
-            status: 'booked',
-          },
-        });
+        // Category requirements: full-length window, buffers, events and seat capacity.
+        const isCapacitySlot = (targetSlot.capacity ?? 1) > 1 || isRestaurant;
+        const candidateEnd = isRestaurant
+          ? addMinutes(targetSlot.startTime, provider.reservationDurationMinutes ?? 60)
+          : !isCapacitySlot && serviceDurationMinutes
+            ? addMinutes(targetSlot.startTime, serviceDurationMinutes)
+            : targetSlot.endTime;
 
-        if (claimed.count === 0) {
-          throw Object.assign(
-            new Error('This time slot has just been taken. Please pick another slot.'),
-            { status: 409, code: 'CONFLICT' },
-          );
+        if (isSports) {
+          const dayEvents = await loadDayEvents(targetSlot.date);
+          if (
+            courtBlockedByEvent(
+              {
+                date: targetSlot.date,
+                startTime: targetSlot.startTime,
+                endTime: candidateEnd,
+                professionalId: targetSlot.professionalId,
+              },
+              dayEvents,
+            )
+          ) {
+            throw Object.assign(
+              new Error('This court is reserved for an event at that time. Please pick another time.'),
+              { status: 409, code: 'CONFLICT' },
+            );
+          }
         }
 
-        // P1: the claimed slot is authoritative for customer bookings — date,
-        // time, professional and service come from the slot, not the client body.
-        if (!isManager) {
-          date = targetSlot.date;
-          startTime = targetSlot.startTime;
-          endTime = targetSlot.endTime;
-          professionalId = targetSlot.professionalId;
-          if (targetSlot.serviceId) serviceId = targetSlot.serviceId;
-          const pro = await tx.professional.findUnique({
-            where: { id: targetSlot.professionalId },
-            select: { name: true },
-          });
-          authoritativeProName = pro?.name ?? null;
-        }
-      } else if (professionalId && isManager) {
-        // Manual bookings at a custom time that matches an open slot claim it automatically
-        const matchingOpenSlot = await tx.slot.findFirst({
-          where: {
+        if (isRestaurant) {
+          // Restaurant seats are pooled across the whole restaurant for every period of
+          // the reservation length; partly filled times stay open and visible.
+          capacityClaims = await claimPooledSeats(tx, {
             providerId,
-            professionalId: String(professionalId),
+            date: targetSlot.date,
+            startTime: targetSlot.startTime,
+            endTime: candidateEnd,
+            seats: partySize,
+            fullMessage: 'Not enough seats remain for your party at this time. Please pick another time.',
+          });
+          capacitySlotIds = capacityClaims.map((c) => c.id);
+        } else if (isCapacitySlot) {
+          // Group class: one place in this class.
+          capacitySlotIds = await claimSeats(tx, {
+            providerId,
+            professionalId: targetSlot.professionalId,
+            date: targetSlot.date,
+            startTime: targetSlot.startTime,
+            endTime: targetSlot.endTime,
+            seats: 1,
+            requireCoverage: false,
+            fullMessage: 'This class is full at this time. Please pick another time.',
+          });
+        } else {
+          if (targetSlot.status !== 'open') {
+            throw Object.assign(
+              new Error('This time slot has just been taken. Please pick another slot.'),
+              { status: 409, code: 'CONFLICT' },
+            );
+          }
+          // Exclusive booking: full service length must be free (customer), no overlap
+          // with the person's bookings or the buffer after each; claims every slot covered.
+          coveredSlotIds = await claimExclusiveWindow(tx, {
+            providerId,
+            professionalId: targetSlot.professionalId,
+            date: targetSlot.date,
+            startTime: targetSlot.startTime,
+            endTime: candidateEnd,
+            bufferMinutes,
+            requireCoverage: !isManager,
+          });
+        }
+
+        // P1: the claimed slot is authoritative — date, time, person and service come
+        // from the slot (customers and staff picking an open slot alike).
+        date = targetSlot.date;
+        startTime = targetSlot.startTime;
+        endTime = candidateEnd;
+        professionalId = targetSlot.professionalId;
+        if (targetSlot.serviceId) serviceId = targetSlot.serviceId;
+        const pro = await tx.professional.findUnique({
+          where: { id: targetSlot.professionalId },
+          select: { name: true },
+        });
+        authoritativeProName = pro?.name ?? null;
+      } else if (isManager) {
+        // Staff custom-time bookings follow the same length, buffer, event and seat rules.
+        if (isRestaurant) {
+          endTime = addMinutes(startTime, provider.reservationDurationMinutes ?? 60);
+        } else if (serviceDurationMinutes) {
+          endTime = addMinutes(startTime, serviceDurationMinutes);
+        }
+        if (!(startTime < endTime)) {
+          throw Object.assign(new Error('End time must be after start time.'), {
+            status: 400,
+            code: 'BAD_REQUEST',
+          });
+        }
+        const dayEvents = await loadDayEvents(date);
+
+        if (isRestaurant) {
+          capacityClaims = await claimPooledSeats(tx, {
+            providerId,
             date,
             startTime,
-            status: 'open',
-          },
-        });
-        if (matchingOpenSlot) {
-          const claimed = await tx.slot.updateMany({
-            where: { id: matchingOpenSlot.id, status: 'open' },
-            data: { status: 'booked' },
+            endTime,
+            seats: partySize,
+            allowNoSlots: true,
+            fullMessage: 'Not enough seats remain for this party at that time.',
           });
-          if (claimed.count > 0) {
-            resolvedSlotId = matchingOpenSlot.id;
+          capacitySlotIds = capacityClaims.map((c) => c.id);
+        } else {
+          if (!professionalId) {
+            // "Unassigned / Any": still respect everyone's bookings, buffers and events.
+            const picked = await pickFreeProfessional(tx, {
+              providerId,
+              serviceId: serviceId ? String(serviceId) : null,
+              date,
+              startTime,
+              endTime,
+              bufferMinutes,
+              events: dayEvents,
+            });
+            if (picked) {
+              professionalId = picked.id;
+              authoritativeProName = picked.name;
+            }
           }
+          if (professionalId) {
+            if (
+              courtBlockedByEvent(
+                { date, startTime, endTime, professionalId: String(professionalId) },
+                dayEvents,
+              )
+            ) {
+              throw Object.assign(
+                new Error('This court is reserved for an event at that time. Pick another time.'),
+                { status: 409, code: 'CONFLICT' },
+              );
+            }
+            const groupSlot = await tx.slot.findFirst({
+              where: {
+                providerId,
+                professionalId: String(professionalId),
+                date,
+                startTime,
+                capacity: { gt: 1 },
+                status: { in: ['open', 'booked'] },
+              },
+            });
+            if (groupSlot) {
+              capacitySlotIds = await claimSeats(tx, {
+                providerId,
+                professionalId: String(professionalId),
+                date,
+                startTime: groupSlot.startTime,
+                endTime: groupSlot.endTime,
+                seats: 1,
+                requireCoverage: false,
+                fullMessage: 'This class is full at that time.',
+              });
+              endTime = groupSlot.endTime;
+              resolvedSlotId = groupSlot.id;
+            } else {
+              coveredSlotIds = await claimExclusiveWindow(tx, {
+                providerId,
+                professionalId: String(professionalId),
+                date,
+                startTime,
+                endTime,
+                bufferMinutes,
+                requireCoverage: false,
+              });
+              resolvedSlotId = coveredSlotIds[0] ?? null;
+            }
+            if (!authoritativeProName) {
+              const pro = await tx.professional.findUnique({
+                where: { id: String(professionalId) },
+                select: { name: true },
+              });
+              authoritativeProName = pro?.name ?? null;
+            }
+          }
+        }
+      }
+
+      // Automotive: enforce the workshop's daily vehicle limit.
+      if (isAutomotive && (provider.dailyVehicleLimit ?? 0) > 0) {
+        const dayCount = await tx.booking.count({
+          where: { providerId, date, status: { not: 'cancelled' } },
+        });
+        if (dayCount >= provider.dailyVehicleLimit) {
+          throw Object.assign(
+            new Error('This day is fully booked for vehicle drop-offs. Please choose another date.'),
+            { status: 409, code: 'CONFLICT' },
+          );
         }
       }
 
@@ -515,11 +726,11 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
           serviceId: serviceId ? String(serviceId) : null,
           serviceName: String(body.service_name || body.serviceName || 'Appointment'),
           professionalId: professionalId ? String(professionalId) : null,
-          professionalName: !isManager
-            ? authoritativeProName
-            : body.professional_name || body.professionalName
+          professionalName:
+            authoritativeProName ??
+            (isManager && (body.professional_name || body.professionalName)
               ? String(body.professional_name || body.professionalName)
-              : null,
+              : null),
           slotId: resolvedSlotId,
           idempotencyKey,
           customerId: effectiveCustomerId,
@@ -531,10 +742,13 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
           endTime,
           price,
           notes: String(body.notes || ''),
-          metadata:
-            body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
-              ? (body.metadata as Prisma.InputJsonValue)
-              : ({} as Prisma.InputJsonValue),
+          metadata: {
+            ...bodyMeta,
+            ...(capacitySlotIds.length > 0 ? { capacity_slot_ids: capacitySlotIds } : {}),
+            ...(capacityClaims.length > 0 ? { capacity_claims: capacityClaims } : {}),
+            ...(coveredSlotIds.length > 1 ? { covered_slot_ids: coveredSlotIds } : {}),
+            ...(isRestaurant ? { party_size: partySize } : {}),
+          } as Prisma.InputJsonValue,
           status: isManager
             ? body.status && (BOOKING_STATUSES as readonly string[]).includes(body.status)
               ? body.status
@@ -545,13 +759,14 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
         },
       });
 
-      if (resolvedSlotId) {
-        await tx.slot.update({
-          where: { id: resolvedSlotId },
-          data: {
-            bookingId: booking.id,
-          },
-        });
+      if (capacitySlotIds.length === 0) {
+        const holdIds = [...new Set([...(resolvedSlotId ? [resolvedSlotId] : []), ...coveredSlotIds])];
+        if (holdIds.length > 0) {
+          await tx.slot.updateMany({
+            where: { id: { in: holdIds } },
+            data: { bookingId: booking.id },
+          });
+        }
       }
 
       // P4′ crash-safe: the customer confirmation commits WITH the booking.
@@ -682,6 +897,9 @@ router.post('/', requireAuth, validate(bookingCreateSchema), async (req, res) =>
     if (err?.status === 409) {
       return conflictError(res, err.message);
     }
+    if (err?.status === 400) {
+      return badRequest(res, err.message);
+    }
     if (err?.status === 404) {
       return notFound(res, 'Time slot');
     }
@@ -700,6 +918,15 @@ router.post('/bulk', requireAuth, validate(bulkBookingSchema), async (req, res) 
     }
     const provider = await prisma.provider.findUnique({ where: { id: providerId } });
     if (!provider || !provider.isActive) return notFound(res, 'Business');
+    const bufferMinutes = Math.max(0, provider.bookingBufferMinutes ?? 0);
+    const templateId = inferTemplateId(provider.category, provider.templateId);
+    const seriesMeta =
+      req.body.metadata && typeof req.body.metadata === 'object' && !Array.isArray(req.body.metadata)
+        ? (req.body.metadata as Record<string, unknown>)
+        : {};
+    // Recurring bookings carry the same required details as single bookings.
+    const metaError = validateCategoryMetadata(templateId, seriesMeta);
+    if (metaError) return badRequest(res, metaError);
 
     const seriesId = series_id || `series-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -710,41 +937,63 @@ router.post('/bulk', requireAuth, validate(bulkBookingSchema), async (req, res) 
       for (let idx = 0; idx < items.length; idx += 1) {
         const item = items[idx];
         const proId = item.professional_id ? String(item.professional_id) : null;
-
-        if (proId) {
-          const conflict = await tx.booking.findFirst({
-            where: {
-              providerId,
-              professionalId: proId,
-              date: item.date,
-              status: { in: ['pending', 'confirmed'] },
-              startTime: { lt: item.end_time },
-              endTime: { gt: item.start_time },
-            },
+        let itemEnd = item.end_time as string;
+        if (item.service_id) {
+          const svc = await tx.service.findUnique({
+            where: { id: String(item.service_id) },
+            select: { providerId: true, durationMinutes: true },
           });
+          if (svc && svc.providerId === providerId && svc.durationMinutes > 0) {
+            itemEnd = addMinutes(item.start_time, svc.durationMinutes);
+          }
+        }
+
+        let coveredIds: string[] = [];
+        if (proId) {
+          // Pre-check (read-only) so a conflicting week is skipped, not the whole series.
+          const dayEvents =
+            templateId === 'Sport Facilities'
+              ? await tx.venueEvent.findMany({ where: { providerId, date: item.date, status: 'published' } })
+              : [];
+          if (
+            courtBlockedByEvent(
+              { date: item.date, startTime: item.start_time, endTime: itemEnd, professionalId: proId },
+              dayEvents,
+            )
+          ) {
+            skipped.push({ date: item.date, start_time: item.start_time, reason: 'Court reserved for an event' });
+            continue;
+          }
+          const dayBookings = await tx.booking.findMany({
+            where: { providerId, professionalId: proId, date: item.date, status: { in: ['pending', 'confirmed'] } },
+            select: { date: true, startTime: true, endTime: true, customerName: true },
+          });
+          const conflict = dayBookings.find((b) =>
+            conflictsWithBookings(
+              { date: item.date, startTime: item.start_time, endTime: itemEnd },
+              [b],
+              bufferMinutes,
+            ),
+          );
           if (conflict) {
             skipped.push({
               date: item.date,
               start_time: item.start_time,
-              reason: `Conflicts with ${conflict.customerName} (${conflict.startTime}–${conflict.endTime})`,
+              reason: `Conflicts with ${conflict.customerName} (${conflict.startTime}–${conflict.endTime}) or the buffer`,
             });
             continue;
           }
-        }
-
-        let resolvedSlotId: string | null = null;
-        if (proId) {
-          const slot = await tx.slot.findFirst({
-            where: { providerId, professionalId: proId, date: item.date, startTime: item.start_time, status: 'open' },
+          coveredIds = await claimExclusiveWindow(tx, {
+            providerId,
+            professionalId: proId,
+            date: item.date,
+            startTime: item.start_time,
+            endTime: itemEnd,
+            bufferMinutes,
+            requireCoverage: false,
           });
-          if (slot) {
-            const claimed = await tx.slot.updateMany({
-              where: { id: slot.id, status: 'open' },
-              data: { status: 'booked' },
-            });
-            if (claimed.count > 0) resolvedSlotId = slot.id;
-          }
         }
+        const resolvedSlotId: string | null = coveredIds[0] ?? null;
 
         const email = String(item.customer_email || '').toLowerCase().trim();
         const matchedUser = email
@@ -770,21 +1019,24 @@ router.post('/bulk', requireAuth, validate(bulkBookingSchema), async (req, res) 
             customerPhone: String(item.customer_phone || ''),
             date: item.date,
             startTime: item.start_time,
-            endTime: item.end_time,
+            endTime: itemEnd,
             price,
             notes: String(item.notes || ''),
             metadata: {
+              ...seriesMeta,
+              template_id: templateId,
               manual_booking: true,
               series_id: seriesId,
               series_occurrence: idx + 1,
               series_total: items.length,
+              ...(coveredIds.length > 1 ? { covered_slot_ids: coveredIds } : {}),
             } as Prisma.InputJsonValue,
             status: item.status || 'confirmed',
           },
         });
 
-        if (resolvedSlotId) {
-          await tx.slot.update({ where: { id: resolvedSlotId }, data: { bookingId: booking.id } });
+        if (coveredIds.length > 0) {
+          await tx.slot.updateMany({ where: { id: { in: coveredIds } }, data: { bookingId: booking.id } });
         }
         createdList.push(booking);
       }
@@ -842,7 +1094,8 @@ router.post('/bulk', requireAuth, validate(bulkBookingSchema), async (req, res) 
       createdCount: result.createdList.length,
       skippedCount: result.skipped.length,
     });
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.status === 409) return conflictError(res, err.message);
     logger.error({ err }, '[bookings] Bulk create error:');
     return internalError(res, 'scheduling recurring bookings');
   }
@@ -1103,15 +1356,20 @@ async function handleUpdateBooking(req: Request, res: Response) {
         data,
       });
 
-      // Automatically release the linked slot if the booking is cancelled
-      if (newStatus === 'cancelled' && existing.slotId) {
-        await tx.slot.updateMany({
-          where: { id: existing.slotId },
-          data: {
-            status: 'open',
-            bookingId: null,
-          },
-        });
+      // Automatically release seats/places and every covered slot when cancelled.
+      if (
+        newStatus === 'cancelled' &&
+        (existing.status === 'pending' || existing.status === 'confirmed')
+      ) {
+        await releaseBookingHold(tx, existing);
+        const evMeta =
+          existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+            ? (existing.metadata as Record<string, unknown>)
+            : {};
+        // Event sign-up cancelled → free the place for someone else.
+        if (typeof evMeta.event_id === 'string') {
+          await tx.eventSignup.deleteMany({ where: { eventId: evMeta.event_id, bookingId: existing.id } });
+        }
       }
 
       return b;
@@ -1274,6 +1532,14 @@ router.post('/:id/reschedule', optionalAuth, async (req, res) => {
       return conflictError(res, 'Only upcoming bookings can be rescheduled.');
     }
 
+    const existingMeta =
+      existing.metadata && typeof existing.metadata === 'object' && !Array.isArray(existing.metadata)
+        ? (existing.metadata as Record<string, unknown>)
+        : {};
+    if (Array.isArray(existingMeta.capacity_slot_ids) && existingMeta.capacity_slot_ids.length > 0) {
+      return conflictError(res, 'Seat/place bookings cannot be rescheduled online. Please cancel and rebook.');
+    }
+
     // Idempotent retry: already on the requested slot → return current state.
     if (existing.slotId === slotId) {
       return res.json(serializeBooking(existing));
@@ -1308,40 +1574,59 @@ router.post('/:id/reschedule', optionalAuth, async (req, res) => {
           { status: 409, code: 'CONFLICT' },
         );
       }
-      const claimed = await tx.slot.updateMany({
-        where: { id: slotId, status: 'open' },
-        data: { status: 'booked' },
-      });
-      if (claimed.count === 0) {
+      if (target.status !== 'open') {
         throw Object.assign(
           new Error('This time slot has just been taken. Please pick another slot.'),
           { status: 409, code: 'CONFLICT' },
         );
       }
-      if (existing.slotId) {
-        await tx.slot.updateMany({
-          where: { id: existing.slotId, bookingId: existing.id },
-          data: { status: 'open', bookingId: null },
-        });
-      }
+      // Release the old hold first (all covered slots), then claim the new full window
+      // with the same length, buffer and coverage rules as a new booking.
+      await releaseBookingHold(tx, existing);
+      const reschedProvider = await tx.provider.findUnique({
+        where: { id: existing.providerId },
+        select: { bookingBufferMinutes: true },
+      });
+      const lengthMinutes = Math.max(
+        minutesBetween(existing.startTime, existing.endTime),
+        minutesBetween(target.startTime, target.endTime),
+      );
+      const newEnd = addMinutes(target.startTime, lengthMinutes);
+      const covered = await claimExclusiveWindow(tx, {
+        providerId: existing.providerId,
+        professionalId: target.professionalId,
+        date: target.date,
+        startTime: target.startTime,
+        endTime: newEnd,
+        bufferMinutes: Math.max(0, reschedProvider?.bookingBufferMinutes ?? 0),
+        requireCoverage: !isManagerActor,
+        excludeBookingId: existing.id,
+      });
       const pro = await tx.professional.findUnique({
         where: { id: target.professionalId },
         select: { name: true },
       });
+      const nextMeta: Record<string, unknown> = { ...existingMeta };
+      delete nextMeta.covered_slot_ids;
+      if (covered.length > 1) nextMeta.covered_slot_ids = covered;
       const b = await tx.booking.update({
         where: { id },
         data: {
           slotId: target.id,
           date: target.date,
           startTime: target.startTime,
-          endTime: target.endTime,
+          endTime: newEnd,
           professionalId: target.professionalId,
           professionalName: pro?.name ?? existing.professionalName,
+          metadata: nextMeta as Prisma.InputJsonValue,
           reminderSentAt: null,
           providerAckAt: null,
         },
       });
-      await tx.slot.update({ where: { id: target.id }, data: { bookingId: b.id } });
+      await tx.slot.updateMany({
+        where: { id: { in: [...new Set([target.id, ...covered])] } },
+        data: { bookingId: b.id },
+      });
 
       // P4′ crash-safe: the reschedule confirmation commits WITH the swap.
       const reschedProv = await tx.provider.findUnique({

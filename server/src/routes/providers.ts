@@ -15,7 +15,15 @@ import {
   DEFAULT_WORKING_HOURS,
   inferTemplateId,
   expandCategoryFilterValues,
+  MENU_PDF_DATA_URI,
+  isServedMenuPath,
+  menuPdfPath,
+  sanitizeTerminology,
+  sanitizeIntakeOptions,
 } from '../serializers.js';
+
+/** ~7 MB PDF once base64-encoded (fits the 10 MB upload and 15 MB JSON limits). */
+const MAX_MENU_PDF_CHARS = 10 * 1024 * 1024;
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
 import { broadcastEvent } from '../sse.js';
 import { isBusinessStaff } from '../tenantPolicy.js';
@@ -91,18 +99,34 @@ router.get('/', optionalAuth, async (req, res) => {
     }
 
     const [providers, total] = await Promise.all([
+      // Directory lists never load uploaded menu PDFs (they can be several MB each).
       prisma.provider.findMany({
         where,
         orderBy: { createdAt: 'desc' },
         take: meta.limit,
         skip: meta.offset,
+        omit: { menuPdfUrl: true },
       }),
       prisma.provider.count({ where }),
     ]);
+    const withMenuIds = new Set(
+      (
+        await prisma.provider.findMany({
+          where: { id: { in: providers.map((p) => p.id) }, NOT: { menuPdfUrl: '' } },
+          select: { id: true },
+        })
+      ).map((p) => p.id),
+    );
 
     setPageHeaders(res, total, meta);
     return res.json({
-      items: providers.map(serializeProvider),
+      items: providers.map((p) =>
+        serializeProvider({
+          ...p,
+          // The served address works for uploaded PDFs and redirects for https links.
+          menuPdfUrl: withMenuIds.has(p.id) ? menuPdfPath(p.id) : '',
+        }),
+      ),
       total,
       limit: meta.limit,
       offset: meta.offset,
@@ -188,6 +212,63 @@ router.get('/:id', optionalAuth, async (req, res) => {
   } catch (err) {
     logger.error({ err }, '[providers] Get error:');
     return internalError(res, 'fetching business');
+  }
+});
+
+// ── GET /api/providers/:id/menu.pdf ── (Restaurant menu, served as a real PDF)
+// Uploaded menus are stored as PDF data URIs; browsers block opening data: URLs in a
+// new tab, so the public "View menu" link points here instead.
+router.get('/:id/menu.pdf', async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const provider = await prisma.provider.findUnique({
+      where: { id },
+      select: { isActive: true, menuPdfUrl: true, name: true },
+    });
+    const stored = provider?.isActive ? String(provider.menuPdfUrl || '') : '';
+    if (/^https:\/\/\S+$/i.test(stored)) return res.redirect(302, stored);
+    const match = stored.match(MENU_PDF_DATA_URI);
+    if (!match) return notFound(res, 'Menu');
+    const pdf = Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+    if (pdf.length === 0 || pdf.subarray(0, 4).toString('latin1') !== '%PDF') {
+      return notFound(res, 'Menu');
+    }
+    const safeName = String(provider?.name || 'menu').replace(/[^A-Za-z0-9 _-]/g, '').trim() || 'menu';
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${safeName} menu.pdf"`);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(pdf);
+  } catch (err) {
+    logger.error({ err }, '[providers] Menu PDF error:');
+    return internalError(res, 'loading menu');
+  }
+});
+
+// ── GET /api/providers/:id/day-capacity ── (Automotive daily drop-off limits)
+router.get('/:id/day-capacity', optionalAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    const date = String(req.query.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return badRequest(res, 'A date (YYYY-MM-DD) is required.');
+    }
+    const provider = await prisma.provider.findUnique({ where: { id } });
+    if (!provider || !provider.isActive) return notFound(res, 'Business');
+    const booked = await prisma.booking.count({
+      where: { providerId: id, date, status: { not: 'cancelled' } },
+    });
+    const limit = Math.max(0, provider.dailyVehicleLimit ?? 0);
+    return res.json({
+      booked,
+      limit,
+      available: limit > 0 ? Math.max(0, limit - booked) : null,
+      drop_off_start: provider.dropOffWindowStart || '09:00',
+      drop_off_end: provider.dropOffWindowEnd || '11:00',
+    });
+  } catch (err) {
+    logger.error({ err }, '[providers] Day-capacity error:');
+    return internalError(res, 'loading day capacity');
   }
 });
 
@@ -387,6 +468,83 @@ async function handleUpdateProvider(req: Request, res: Response) {
       data.workingHours = body.working_hours as Prisma.InputJsonValue;
     } else if (body.workingHours !== undefined) {
       data.workingHours = body.workingHours as Prisma.InputJsonValue;
+    }
+    // Category-requirement business settings (owner-managed, no Master gate).
+    if (body.resources_enabled !== undefined || body.resourcesEnabled !== undefined) {
+      data.resourcesEnabled = Boolean(body.resources_enabled ?? body.resourcesEnabled);
+    }
+    if (Array.isArray(body.resources)) {
+      data.resources = body.resources
+        .filter((r: any) => r && typeof r === 'object' && String(r.label || '').trim())
+        .slice(0, 100)
+        .map((r: any, i: number) => ({
+          id: String(r.id || 'res-' + Date.now() + '-' + i),
+          label: String(r.label).trim().slice(0, 80),
+        })) as unknown as Prisma.InputJsonValue;
+    }
+    if (Array.isArray(body.addons)) {
+      data.addons = body.addons
+        .filter((a: any) => a && typeof a === 'object' && String(a.label || '').trim())
+        .slice(0, 50)
+        .map((a: any, i: number) => ({
+          id: String(a.id || 'addon-' + Date.now() + '-' + i),
+          label: String(a.label).trim().slice(0, 120),
+          price: Math.max(0, Math.min(100000, Number(a.price) || 0)),
+        })) as unknown as Prisma.InputJsonValue;
+    }
+    if (Array.isArray(body.seating_areas) || Array.isArray(body.seatingAreas)) {
+      const areas = (body.seating_areas ?? body.seatingAreas) as unknown[];
+      data.seatingAreas = areas
+        .map((a) => String(a).trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 30) as unknown as Prisma.InputJsonValue;
+    }
+    if (body.booking_buffer_minutes !== undefined || body.bookingBufferMinutes !== undefined) {
+      const parsed = Number(body.booking_buffer_minutes ?? body.bookingBufferMinutes);
+      if (!Number.isNaN(parsed) && parsed >= 0) {
+        data.bookingBufferMinutes = Math.min(240, Math.round(parsed));
+      }
+    }
+    if (body.reservation_duration_minutes !== undefined || body.reservationDurationMinutes !== undefined) {
+      const parsed = Number(body.reservation_duration_minutes ?? body.reservationDurationMinutes);
+      if (!Number.isNaN(parsed) && parsed >= 15) {
+        data.reservationDurationMinutes = Math.min(480, Math.round(parsed));
+      }
+    }
+    if (body.menu_pdf_url !== undefined || body.menuPdfUrl !== undefined) {
+      const rawMenu = String(body.menu_pdf_url ?? body.menuPdfUrl ?? '').trim();
+      if (isServedMenuPath(rawMenu, existing.id)) {
+        // Round-trip of the served address — keep the stored PDF unchanged.
+      } else if (rawMenu === '' || /^https:\/\/\S+$/i.test(rawMenu) || MENU_PDF_DATA_URI.test(rawMenu)) {
+        if (rawMenu.length > MAX_MENU_PDF_CHARS) {
+          return badRequest(res, 'The menu PDF is too large (max ~7 MB).');
+        }
+        data.menuPdfUrl = rawMenu;
+      } else {
+        return badRequest(res, 'The menu must be an uploaded PDF or an https:// link.');
+      }
+    }
+    if (body.daily_vehicle_limit !== undefined || body.dailyVehicleLimit !== undefined) {
+      const parsed = Number(body.daily_vehicle_limit ?? body.dailyVehicleLimit);
+      if (!Number.isNaN(parsed) && parsed >= 0) {
+        data.dailyVehicleLimit = Math.min(500, Math.round(parsed));
+      }
+    }
+    if (body.drop_off_window_start !== undefined || body.dropOffWindowStart !== undefined) {
+      const v = String(body.drop_off_window_start ?? body.dropOffWindowStart ?? '');
+      if (/^\d{2}:\d{2}$/.test(v)) data.dropOffWindowStart = v;
+    }
+    if (body.drop_off_window_end !== undefined || body.dropOffWindowEnd !== undefined) {
+      const v = String(body.drop_off_window_end ?? body.dropOffWindowEnd ?? '');
+      if (/^\d{2}:\d{2}$/.test(v)) data.dropOffWindowEnd = v;
+    }
+    if (body.terminology !== undefined) {
+      data.terminology = sanitizeTerminology(body.terminology) as Prisma.InputJsonValue;
+    }
+    if (body.intake_options !== undefined || body.intakeOptions !== undefined) {
+      data.intakeOptions = sanitizeIntakeOptions(
+        body.intake_options ?? body.intakeOptions,
+      ) as Prisma.InputJsonValue;
     }
     if (body.status === 'published' || body.status === 'draft') {
       data.status = body.status;

@@ -19,6 +19,8 @@ import {
   bookingsApi,
   authApi,
   newIdempotencyKey,
+  venueEventsApi,
+  type VenueEventRecord,
   type CurrentUser,
   type ProviderRecord,
   type ServiceRecord,
@@ -36,7 +38,7 @@ import {
   formatZAR,
   formatDateHuman,
   formatTime12,
-  resolveCategoryTemplate,
+  resolveBusinessTemplate,
   formatBookingMetadataBadges,
   isSlotExpiredByCutoff,
 } from '../lib/utils';
@@ -87,7 +89,12 @@ function SelectableCard({
 
 function StepPills({ steps, current }: { steps: string[]; current: number }) {
   return (
-    <ol className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+    <ol
+      className={cn(
+        'grid gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2',
+        steps.length === 3 ? 'grid-cols-3' : 'grid-cols-4',
+      )}
+    >
       {steps.map((step, idx) => (
         <li
           key={step}
@@ -115,6 +122,8 @@ function DateAndSlotPicker({
   loading,
   professionalNameFor,
   onJoinWaitlist,
+  seatsInfo = false,
+  daySummary = null,
 }: {
   selectedDate: string;
   onSelectDate: (date: string) => void;
@@ -124,6 +133,8 @@ function DateAndSlotPicker({
   loading: boolean;
   professionalNameFor: ((proId: string) => string) | null;
   onJoinWaitlist?: () => void;
+  seatsInfo?: boolean;
+  daySummary?: string | null;
 }) {
   const baseDate = useMemo(() => todayStr(), []);
   const days = useMemo(
@@ -166,6 +177,10 @@ function DateAndSlotPicker({
             </Button>
           )}
         </div>
+      ) : daySummary ? (
+        <div className="rounded-2xl border border-border bg-card px-4 py-5 text-sm text-foreground">
+          {daySummary}
+        </div>
       ) : (
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
           {slots.map((slot) => (
@@ -181,6 +196,12 @@ function DateAndSlotPicker({
               )}
             >
               {formatTime12(slot.start_time)}
+              {(slot.capacity ?? 1) > 1 && (
+                <span className="mt-0.5 block text-[11px] opacity-70">
+                  {Math.max(0, (slot.capacity ?? 1) - (slot.seats_booked ?? 0))}/{slot.capacity}{' '}
+                  {seatsInfo ? 'seats' : 'places'} left
+                </span>
+              )}
               {professionalNameFor && (
                 <span className="mt-0.5 block truncate text-[11px] opacity-70">
                   {professionalNameFor(slot.professional_id)}
@@ -358,6 +379,15 @@ export default function BookAppointment() {
   const [slots, setSlots] = useState<SlotRecord[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<SlotRecord | null>(null);
+  const [selectedEvent, setSelectedEvent] = useState<VenueEventRecord | null>(null);
+  const [venueEvents, setVenueEvents] = useState<VenueEventRecord[]>([]);
+  const [dayCapacity, setDayCapacity] = useState<{
+    booked: number;
+    limit: number;
+    available: number | null;
+    drop_off_start: string;
+    drop_off_end: string;
+  } | null>(null);
   const [nowTick, setNowTick] = useState(() => new Date());
 
   useEffect(() => {
@@ -395,6 +425,12 @@ export default function BookAppointment() {
         setProvider(p);
         setServices(s.items);
         setProfessionals(pro.items);
+        if (resolveBusinessTemplate(p).id === 'Sport Facilities') {
+          venueEventsApi
+            .list(id)
+            .then((r) => setVenueEvents(r.items))
+            .catch(() => setVenueEvents([]));
+        }
       } catch {
         setProvider(null);
       } finally {
@@ -455,6 +491,14 @@ export default function BookAppointment() {
     }
   }, [user]);
 
+  // Service length (exclusive bookings) and party size (restaurants) drive which
+  // start times are offered: only starts where the whole booking fits.
+  const chosenServiceMinutes = useMemo(() => {
+    const svc = services.find((s) => s.id === selectedServiceId);
+    return svc && svc.kind !== 'group' ? Number(svc.duration_minutes) || 0 : 0;
+  }, [services, selectedServiceId]);
+  const partySizeForSeats = Number(bookingMetadata.party_size) || 0;
+
   // Fetch open slots for selected date
   const loadSlots = useCallback(async () => {
     if (!provider || !selectedDate) return;
@@ -465,12 +509,17 @@ export default function BookAppointment() {
         date: selectedDate,
         status: 'open',
         limit: 200,
+        ...(chosenServiceMinutes > 0 ? { service_minutes: chosenServiceMinutes } : {}),
+        ...(partySizeForSeats > 0 ? { party_size: partySizeForSeats } : {}),
       });
       setSlots(res.items);
-      // If currently selected slot is no longer open, reset and inform user
+      // If currently selected slot is no longer open, reset and inform user.
+      // Restaurants keep the selection when only the party size no longer fits
+      // (an inline seat warning is shown instead).
       setSelectedSlot((prev) => {
         if (!prev) return null;
         const stillOpen = res.items.some((item) => item.id === prev.id);
+        if (!stillOpen && partySizeForSeats > 0) return prev;
         if (!stillOpen) {
           toast.info('The time slot you had selected was just booked. Please pick another slot.');
           return null;
@@ -480,7 +529,7 @@ export default function BookAppointment() {
     } finally {
       setLoadingSlots(false);
     }
-  }, [provider, selectedDate]);
+  }, [provider, selectedDate, chosenServiceMinutes, partySizeForSeats]);
 
   useEffect(() => {
     void loadSlots();
@@ -540,14 +589,55 @@ export default function BookAppointment() {
     [slots, selectedProfessionalId, selectedServiceId, provider?.slot_cutoff_minutes, nowTick],
   );
 
+  const isAutomotiveProvider =
+    !!provider && resolveBusinessTemplate(provider).id === 'Automotive';
+
+  // Automotive: day-level drop-off capacity + window (no completion time promised).
+  useEffect(() => {
+    if (!provider || !isAutomotiveProvider || !selectedDate) {
+      setDayCapacity(null);
+      return;
+    }
+    providersApi
+      .dayCapacity(provider.id, selectedDate)
+      .then(setDayCapacity)
+      .catch(() => setDayCapacity(null));
+  }, [provider, isAutomotiveProvider, selectedDate]);
+
+  // Automotive bookings are by day: auto-select the day's first open drop-off slot.
+  useEffect(() => {
+    if (isAutomotiveProvider && !selectedSlot && filteredSlots.length > 0) {
+      setSelectedSlot(filteredSlots[0]);
+    }
+  }, [isAutomotiveProvider, filteredSlots, selectedSlot]);
+
   // P1/P3′: single submit path shared by the signed-in Confirm button and the
   // guest OTP flow (which passes the freshly verified user + details explicitly).
   const submitBooking = useCallback(
     async (asUser?: CurrentUser, details?: { name: string; phone: string }) => {
       const actingUser = asUser ?? user;
       if (!actingUser || !selectedSlot || !provider) return;
-      const tpl = resolveCategoryTemplate(provider.category, provider.template_id);
+      const tpl = resolveBusinessTemplate(provider);
       const cd = details ?? customerDetails;
+      // Category requirements enforced client-side too (server is authoritative).
+      if (tpl.id === 'Home & Trade Services' && !String(bookingMetadata.service_address || '').trim()) {
+        toast.error('Please enter the service address.');
+        return;
+      }
+      if (
+        tpl.id === 'Automotive' &&
+        (!String(bookingMetadata.vehicle_reg || '').trim() ||
+          !String(bookingMetadata.vehicle_vin || '').trim() ||
+          !String(bookingMetadata.odometer_km || '').trim() ||
+          !String(bookingMetadata.visit_reason || '').trim())
+      ) {
+        toast.error('Vehicle registration, VIN, mileage and reason for visit are all required.');
+        return;
+      }
+      if (tpl.id === 'Restaurants & Cafes' && !(Number(bookingMetadata.party_size) >= 1)) {
+        toast.error('Please enter your party size.');
+        return;
+      }
       setSubmitting(true);
       try {
         const assignedPro =
@@ -626,6 +716,20 @@ export default function BookAppointment() {
     ],
   );
 
+  // Sport Facilities: event sign-up (one place per account, court blocked for hire).
+  const submitEventSignup = useCallback(async () => {
+    if (!selectedEvent || !provider) return;
+    setSubmitting(true);
+    try {
+      const res = await venueEventsApi.signup(selectedEvent.id);
+      setConfirmedBooking(res.booking);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not sign up for this event');
+    } finally {
+      setSubmitting(false);
+    }
+  }, [selectedEvent, provider]);
+
   if (loading) {
     return (
       <div className="mx-auto w-full max-w-3xl space-y-5 px-5 py-10">
@@ -646,7 +750,25 @@ export default function BookAppointment() {
     );
   }
 
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
+  // Category flows: restaurants & sports finish in three steps; others keep four.
+  const isRestaurantFlow = template.id === 'Restaurants & Cafes';
+  const isSportsFlow = template.id === 'Sport Facilities';
+  const flowSteps: Array<'service' | 'professional' | 'time' | 'confirm' | 'review'> =
+    isRestaurantFlow
+      ? ['time', 'confirm', 'review']
+      : isSportsFlow
+        ? ['professional', 'time', 'confirm']
+        : ['service', 'professional', 'time', 'confirm'];
+  const effectiveStep = Math.min(step, flowSteps.length - 1);
+  const restaurantSeatsShort =
+    isRestaurantFlow &&
+    !!selectedSlot &&
+    partySizeForSeats > 0 &&
+    !loadingSlots &&
+    !slots.some((s) => s.id === selectedSlot.id);
+  const stepKind = flowSteps[effectiveStep];
+  const isFinalStep = effectiveStep === flowSteps.length - 1;
   const addonsTotal = Number(bookingMetadata.addons_total || 0);
   const baseServicePrice = selectedService?.price != null ? Number(selectedService.price) : null;
   const totalEstimatedPrice =
@@ -757,7 +879,7 @@ export default function BookAppointment() {
       </div>
 
       <div className="mt-5 sm:mt-6">
-        <StepPills steps={template.wizardSteps} current={step} />
+        <StepPills steps={template.wizardSteps} current={effectiveStep} />
       </div>
 
       {(template.id === 'Healthcare' ||
@@ -779,7 +901,7 @@ export default function BookAppointment() {
 
       <div className="mt-8 space-y-6">
         {/* Step 0: Select Service */}
-        {step === 0 && (
+        {stepKind === 'service' && (
           <section className="space-y-3">
             {services.length === 0 && (
               <p className="rounded-2xl border border-dashed border-border px-4 py-6 text-sm text-muted-foreground">
@@ -812,12 +934,42 @@ export default function BookAppointment() {
           </section>
         )}
 
-        {/* Step 1: Select Professional */}
-        {step === 1 && (
+        {/* Step 1: Select Professional / Court / Event */}
+        {stepKind === 'professional' && (
           <section className="space-y-3">
+            {isSportsFlow && venueEvents.length > 0 && (
+              <>
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">
+                  Events & open play
+                </p>
+                {venueEvents.map((ev) => (
+                  <SelectableCard
+                    key={ev.id}
+                    selected={selectedEvent?.id === ev.id}
+                    onClick={() => {
+                      setSelectedEvent(ev);
+                      setSelectedProfessionalId('');
+                      setSelectedSlot(null);
+                    }}
+                    title={ev.name}
+                    subtitle={
+                      formatDateHuman(ev.date) + ' · ' + formatTime12(ev.start_time) + '–' + formatTime12(ev.end_time) +
+                      (ev.court_labels.length > 0 ? ' · ' + ev.court_labels.join(', ') : '')
+                    }
+                    meta={ev.places_left > 0 ? ev.places_left + ' of ' + ev.capacity + ' places left' : 'Full'}
+                  />
+                ))}
+                <p className="pt-2 text-xs font-semibold uppercase tracking-[0.18em] text-primary">
+                  Court hire
+                </p>
+              </>
+            )}
             <SelectableCard
               selected={selectedProfessionalId === ''}
-              onClick={() => setSelectedProfessionalId('')}
+              onClick={() => {
+                setSelectedProfessionalId('');
+                setSelectedEvent(null);
+              }}
               title={`Any available ${template.terminology.teamSingular.toLowerCase()}`}
               subtitle={`We’ll assign the first ${template.terminology.teamSingular.toLowerCase()} free at your chosen time.`}
             />
@@ -827,6 +979,7 @@ export default function BookAppointment() {
                 selected={selectedProfessionalId === pro.id}
                 onClick={() => {
                   setSelectedProfessionalId(pro.id);
+                  setSelectedEvent(null);
                   setSelectedSlot(null);
                 }}
                 title={pro.name}
@@ -835,10 +988,18 @@ export default function BookAppointment() {
               />
             ))}
             <div className="flex justify-between pt-2">
-              <Button variant="ghost" className="rounded-full" onClick={() => setStep(0)}>
-                Back
-              </Button>
-              <Button className="rounded-full" onClick={() => setStep(2)}>
+              {effectiveStep > 0 ? (
+                <Button variant="ghost" className="rounded-full" onClick={() => setStep(effectiveStep - 1)}>
+                  Back
+                </Button>
+              ) : (
+                <span />
+              )}
+              <Button
+                className="rounded-full"
+                disabled={isSportsFlow && !!selectedEvent && selectedEvent.places_left <= 0}
+                onClick={() => setStep(effectiveStep + 1)}
+              >
                 Continue
               </Button>
             </div>
@@ -846,8 +1007,24 @@ export default function BookAppointment() {
         )}
 
         {/* Step 2: Select Date & Time Slot */}
-        {step === 2 && (
+        {stepKind === 'time' && (
           <section className="space-y-6">
+            {isSportsFlow && selectedEvent ? (
+              <div className="rounded-2xl border border-border bg-card p-5 text-sm">
+                <p className="font-medium text-foreground">{selectedEvent.name}</p>
+                <p className="mt-1 text-muted-foreground">
+                  {formatDateHuman(selectedEvent.date)} · {formatTime12(selectedEvent.start_time)}–
+                  {formatTime12(selectedEvent.end_time)}
+                </p>
+                <p className="mt-1 text-muted-foreground">
+                  {selectedEvent.places_left} of {selectedEvent.capacity} places left
+                  {selectedEvent.court_labels.length > 0 ? ' · ' + selectedEvent.court_labels.join(', ') : ''}
+                </p>
+                {selectedEvent.notes && (
+                  <p className="mt-2 text-xs text-muted-foreground">{selectedEvent.notes}</p>
+                )}
+              </div>
+            ) : (
             <DateAndSlotPicker
               selectedDate={selectedDate}
               onSelectDate={(d) => {
@@ -858,8 +1035,21 @@ export default function BookAppointment() {
               selectedSlot={selectedSlot}
               onSelectSlot={setSelectedSlot}
               loading={loadingSlots}
+              seatsInfo={isRestaurantFlow}
+              daySummary={
+                isAutomotiveProvider && dayCapacity
+                  ? dayCapacity.booked +
+                    ' booked' +
+                    (dayCapacity.available != null ? ', ' + dayCapacity.available + ' available' : '') +
+                    ' · Drop-off ' +
+                    formatTime12(dayCapacity.drop_off_start) +
+                    '–' +
+                    formatTime12(dayCapacity.drop_off_end) +
+                    '. No service completion time is promised.'
+                  : null
+              }
               professionalNameFor={
-                selectedProfessionalId
+                selectedProfessionalId || isRestaurantFlow
                   ? null
                   : (proId) =>
                       (professionals.find((p) => p.id === proId)?.name || '').split(' ')[0]
@@ -881,14 +1071,19 @@ export default function BookAppointment() {
                 }
               }}
             />
+            )}
             <div className="flex justify-between pt-2">
-              <Button variant="ghost" className="rounded-full" onClick={() => setStep(1)}>
-                Back
-              </Button>
+              {effectiveStep > 0 ? (
+                <Button variant="ghost" className="rounded-full" onClick={() => setStep(effectiveStep - 1)}>
+                  Back
+                </Button>
+              ) : (
+                <span />
+              )}
               <Button
                 className="rounded-full"
-                disabled={!selectedSlot}
-                onClick={() => setStep(3)}
+                disabled={isSportsFlow && selectedEvent ? false : !selectedSlot}
+                onClick={() => setStep(effectiveStep + 1)}
               >
                 Continue
               </Button>
@@ -896,70 +1091,113 @@ export default function BookAppointment() {
           </section>
         )}
 
-        {/* Step 3: Confirm Booking & Category Intake */}
-        {step === 3 && selectedSlot && (
+        {/* Final steps: category details (confirm) then review & confirm */}
+        {(stepKind === 'confirm' || stepKind === 'review') && (selectedSlot || selectedEvent) && (
           <section className="space-y-6">
-            <div className="rounded-2xl border border-border bg-secondary/50 p-5 text-sm">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <p className="font-medium text-foreground">{selectedService?.name}</p>
-                  <p className="mt-1 text-muted-foreground">
-                    {formatDateHuman(selectedSlot.date)} · {formatTime12(selectedSlot.start_time)}–
-                    {formatTime12(selectedSlot.end_time)}
-                  </p>
-                  <p className="mt-1 text-muted-foreground">
-                    {professionals.find((p) => p.id === selectedSlot.professional_id)?.name ||
-                      `Any ${template.terminology.teamSingular.toLowerCase()}`}
-                    {bookingMetadata.resource_label ? ` · ${bookingMetadata.resource_label}` : ''}
-                  </p>
-                </div>
-                {formatZAR(totalEstimatedPrice) && (
-                  <div className="text-right">
-                    <p className="font-display text-lg text-foreground">
-                      {formatZAR(totalEstimatedPrice)}
+            {(stepKind === 'review' || !isRestaurantFlow) && (
+              <div className="rounded-2xl border border-border bg-secondary/50 p-5 text-sm">
+                {selectedEvent ? (
+                  <div>
+                    <p className="font-medium text-foreground">{selectedEvent.name}</p>
+                    <p className="mt-1 text-muted-foreground">
+                      {formatDateHuman(selectedEvent.date)} · {formatTime12(selectedEvent.start_time)}–
+                      {formatTime12(selectedEvent.end_time)}
                     </p>
-                    {addonsTotal > 0 && (
-                      <p className="text-[11px] text-muted-foreground">
-                        incl. {formatZAR(addonsTotal)} add-ons
+                    <p className="mt-1 text-muted-foreground">
+                      {selectedEvent.places_left} of {selectedEvent.capacity} places left
+                      {selectedEvent.court_labels.length > 0
+                        ? ' · ' + selectedEvent.court_labels.join(', ')
+                        : ''}
+                    </p>
+                  </div>
+                ) : selectedSlot ? (
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="font-medium text-foreground">
+                        {selectedService?.name || (isRestaurantFlow ? 'Table reservation' : '')}
+                      </p>
+                      <p className="mt-1 text-muted-foreground">
+                        {formatDateHuman(selectedSlot.date)} · {formatTime12(selectedSlot.start_time)}
+                        {isRestaurantFlow
+                          ? ' · ' + (provider.reservation_duration_minutes ?? 60) + ' min reservation'
+                          : '–' + formatTime12(selectedSlot.end_time)}
+                      </p>
+                      {!isRestaurantFlow && (
+                        <p className="mt-1 text-muted-foreground">
+                          {professionals.find((pl) => pl.id === selectedSlot.professional_id)?.name ||
+                            'Any ' + template.terminology.teamSingular.toLowerCase()}
+                          {bookingMetadata.resource_label ? ' · ' + bookingMetadata.resource_label : ''}
+                        </p>
+                      )}
+                      {isRestaurantFlow && (
+                        <p className="mt-1 text-muted-foreground">
+                          {Number(bookingMetadata.party_size) || 0} guest(s)
+                          {bookingMetadata.seating_area
+                            ? ' · ' + bookingMetadata.seating_area + ' (request, not guaranteed)'
+                            : ''}
+                        </p>
+                      )}
+                    </div>
+                    {formatZAR(totalEstimatedPrice) && (
+                      <div className="text-right">
+                        <p className="font-display text-lg text-foreground">
+                          {formatZAR(totalEstimatedPrice)}
+                        </p>
+                        {addonsTotal > 0 && (
+                          <p className="text-[11px] text-muted-foreground">
+                            incl. {formatZAR(addonsTotal)} extras
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+                <p className="mt-2.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Banknote className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  <span>
+                    Pay in person at {provider.name} — no payment or booking fee is charged in this
+                    app.
+                  </span>
+                </p>
+                {provider.require_booking_approval && (
+                  <p className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+                    Note: {provider.name} reviews and confirms booking requests manually. You will be
+                    notified once approved.
+                  </p>
+                )}
+                {(provider.booking_policy || provider.cancellation_policy) && (
+                  <div className="mt-2.5 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+                    {provider.booking_policy && <p>{provider.booking_policy}</p>}
+                    {provider.cancellation_policy && (
+                      <p className="mt-1">
+                        <strong className="text-foreground">Cancellation policy: </strong>
+                        {provider.cancellation_policy}
                       </p>
                     )}
                   </div>
                 )}
               </div>
-              <p className="mt-2.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Banknote className="h-3.5 w-3.5 shrink-0 text-primary" />
-                <span>
-                  Pay in person at {provider.name} — no payment or booking fee is charged in this
-                  app.
-                </span>
+            )}
+
+            {/* Category-Specific Intake & owner-defined extras */}
+            {stepKind === 'confirm' && !selectedEvent && (
+              <CategoryBookingIntake
+                template={template}
+                metadata={bookingMetadata}
+                onChange={setBookingMetadata}
+                provider={provider}
+              />
+            )}
+
+            {/* Restaurants: check seats as soon as the party size is entered. */}
+            {isRestaurantFlow && stepKind === 'confirm' && selectedSlot && restaurantSeatsShort && (
+              <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                Not enough seats remain at {formatTime12(selectedSlot.start_time)} for{' '}
+                {partySizeForSeats} guests. Go back and choose another time.
               </p>
-              {provider.require_booking_approval && (
-                <p className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
-                  Note: {provider.name} reviews and confirms booking requests manually. You will be
-                  notified once approved.
-                </p>
-              )}
-              {(provider.booking_policy || provider.cancellation_policy) && (
-                <div className="mt-2.5 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
-                  {provider.booking_policy && <p>{provider.booking_policy}</p>}
-                  {provider.cancellation_policy && (
-                    <p className="mt-1">
-                      <strong className="text-foreground">Cancellation policy: </strong>
-                      {provider.cancellation_policy}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+            )}
 
-            {/* Category-Specific Intake & Optional Add-ons */}
-            <CategoryBookingIntake
-              template={template}
-              metadata={bookingMetadata}
-              onChange={setBookingMetadata}
-            />
-
-            {isAuthenticated ? (
+            {isAuthenticated && (isFinalStep || (isRestaurantFlow && stepKind === 'confirm')) && (
               <div className="space-y-4">
                 <div>
                   <Label htmlFor="name">Your name</Label>
@@ -995,13 +1233,15 @@ export default function BookAppointment() {
                     placeholder={
                       provider.category === 'Doctor' || provider.category === 'Dentist'
                         ? 'Optional scheduling notes (please do not enter confidential medical records or emergency symptoms)'
-                        : 'Optional details for the professional'
+                        : 'Optional details for the business'
                     }
                     className="mt-2"
                   />
                 </div>
               </div>
-            ) : (
+            )}
+
+            {isFinalStep && !isAuthenticated && (
               <GuestCheckout
                 defaultName={customerDetails.name}
                 defaultPhone={customerDetails.phone}
@@ -1012,24 +1252,55 @@ export default function BookAppointment() {
                     name: name || prev.name,
                     phone: phone || prev.phone,
                   }));
-                  void submitBooking(u, { name, phone });
+                  if (selectedEvent) {
+                    void submitEventSignup();
+                  } else {
+                    void submitBooking(u, { name, phone });
+                  }
                 }}
                 onFallback={() => navigateToLogin()}
               />
             )}
 
             <div className="flex justify-between pt-2">
-              <Button variant="ghost" className="rounded-full" onClick={() => setStep(2)}>
+              <Button
+                variant="ghost"
+                className="rounded-full"
+                onClick={() => setStep(Math.max(0, effectiveStep - 1))}
+              >
                 Back
               </Button>
-              {isAuthenticated && user && (
+              {!isFinalStep ? (
                 <Button
                   className="rounded-full"
-                  disabled={submitting}
-                  onClick={() => void submitBooking()}
+                  onClick={() => {
+                    if (isRestaurantFlow && !(Number(bookingMetadata.party_size) >= 1)) {
+                      toast.error('Please enter your party size.');
+                      return;
+                    }
+                    if (isRestaurantFlow && restaurantSeatsShort) {
+                      toast.error('Not enough seats remain at that time for your party.');
+                      return;
+                    }
+                    setStep(effectiveStep + 1);
+                  }}
                 >
-                  {submitting ? 'Confirming…' : 'Confirm booking'}
+                  Continue
                 </Button>
+              ) : (
+                isAuthenticated && user && (
+                  <Button
+                    className="rounded-full"
+                    disabled={submitting}
+                    onClick={() => (selectedEvent ? void submitEventSignup() : void submitBooking())}
+                  >
+                    {submitting
+                      ? 'Confirming…'
+                      : selectedEvent
+                        ? 'Sign up for event'
+                        : 'Confirm booking'}
+                  </Button>
+                )
               )}
             </div>
           </section>

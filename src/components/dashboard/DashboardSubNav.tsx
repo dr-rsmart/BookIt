@@ -15,14 +15,14 @@ import {
   Building2,
 } from 'lucide-react';
 import { useMyProvider } from '../../hooks/useMyProvider';
-import { cn, resolveCategoryTemplate } from '../../lib/utils';
+import { cn, resolveBusinessTemplate } from '../../lib/utils';
 
 export default function DashboardSubNav() {
   const navRef = useRef<HTMLElement | null>(null);
   const { pathname } = useLocation();
   const { provider } = useMyProvider();
   const template = provider
-    ? resolveCategoryTemplate(provider.category, provider.template_id)
+    ? resolveBusinessTemplate(provider)
     : null;
 
   const tabs = [

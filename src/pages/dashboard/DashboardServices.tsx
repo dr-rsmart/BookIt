@@ -20,6 +20,7 @@ import DashboardSubNav from '../../components/dashboard/DashboardSubNav';
 import {
   Button,
   Input,
+  Select,
   Textarea,
   Label,
   Switch,
@@ -27,7 +28,7 @@ import {
   ConfirmDialog,
   Spinner,
 } from '../../components/ui';
-import { cn, formatDuration, formatZAR, resolveCategoryTemplate } from '../../lib/utils';
+import { cn, formatDuration, formatZAR, resolveBusinessTemplate } from '../../lib/utils';
 
 function ServiceModal({
   providerId,
@@ -51,6 +52,8 @@ function ServiceModal({
     price: service?.price ?? ('' as string | number),
     price_note: service?.price_note || '',
     professional_ids: service?.professional_ids || ([] as string[]),
+    kind: (service?.kind === 'group' ? 'group' : 'private') as string,
+    capacity: service?.capacity ?? 1,
     active: service?.active !== false,
   });
 
@@ -63,6 +66,8 @@ function ServiceModal({
         price: service?.price ?? '',
         price_note: service?.price_note || '',
         professional_ids: service?.professional_ids || [],
+        kind: (service?.kind === 'group' ? 'group' : 'private') as string,
+        capacity: service?.capacity ?? 1,
         active: service?.active !== false,
       });
     }
@@ -99,6 +104,7 @@ function ServiceModal({
                   ...form,
                   provider_id: providerId,
                   duration_minutes: Number(form.duration_minutes) || 30,
+                  capacity: Math.max(1, Number(form.capacity) || 1),
                   price: form.price === '' ? null : Number(form.price),
                 };
                 try {
@@ -180,6 +186,35 @@ function ServiceModal({
           </div>
         </div>
 
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="service-kind">Booking type</Label>
+            <Select
+              id="service-kind"
+              value={form.kind}
+              onChange={(e) => setForm({ ...form, kind: e.target.value })}
+              className="mt-2"
+            >
+              <option value="private">Private session (one person's time)</option>
+              <option value="group">Group class (limited places)</option>
+            </Select>
+          </div>
+          {form.kind === 'group' && (
+            <div>
+              <Label htmlFor="service-capacity">Places per class</Label>
+              <Input
+                id="service-capacity"
+                type="number"
+                min="1"
+                max="1000"
+                value={form.capacity}
+                onChange={(e) => setForm({ ...form, capacity: Number(e.target.value) || 1 })}
+                className="mt-2"
+              />
+            </div>
+          )}
+        </div>
+
         {team.length > 0 && (
           <div>
             <Label>Who can perform it</Label>
@@ -251,7 +286,7 @@ export default function DashboardServices() {
   if (!provider) return <Navigate to="/dashboard" replace />;
 
   const refresh = () => void loadAll(provider.id);
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
 
   return (
     <div>
@@ -300,6 +335,7 @@ export default function DashboardServices() {
                       {formatDuration(svc.duration_minutes)} ·{' '}
                       {formatZAR(svc.price) || 'Rate on request'}
                       {svc.price_note ? ` ${svc.price_note}` : ''}
+                      {svc.kind === 'group' ? ' · Group · ' + (svc.capacity ?? 1) + ' places' : ''}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {assignedPros.length

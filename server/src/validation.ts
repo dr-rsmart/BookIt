@@ -63,6 +63,16 @@ export const providerSchema = z.object({
   country: z.string().optional().default('South Africa'),
   cover_image: z.string().optional().default(''),
   working_hours: z.array(workingHourItemSchema).optional(),
+  resources_enabled: z.boolean().optional(),
+  resources: z.array(z.object({ id: z.string(), label: z.string().min(1) })).max(100).optional(),
+  addons: z.array(z.object({ id: z.string(), label: z.string().min(1), price: z.coerce.number().min(0).max(100000) })).max(50).optional(),
+  seating_areas: z.array(z.string().min(1)).max(30).optional(),
+  booking_buffer_minutes: z.coerce.number().int().min(0).max(240).optional(),
+  reservation_duration_minutes: z.coerce.number().int().min(15).max(480).optional(),
+  menu_pdf_url: z.string().optional(),
+  daily_vehicle_limit: z.coerce.number().int().min(0).max(500).optional(),
+  drop_off_window_start: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  drop_off_window_end: z.string().regex(/^\d{2}:\d{2}$/).optional(),
   status: z.enum(['published', 'draft']).optional(),
 });
 
@@ -74,6 +84,8 @@ export const serviceSchema = z.object({
   price: z.union([z.number(), z.string(), z.null()]).optional(),
   price_note: z.string().optional().default(''),
   professional_ids: z.array(z.string()).optional().default([]),
+  kind: z.enum(['private', 'group']).optional().default('private'),
+  capacity: z.coerce.number().int().min(1).max(1000).optional().default(1),
   active: z.boolean().optional().default(true),
 });
 
@@ -95,6 +107,7 @@ export const slotCreateSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD'),
   start_time: z.string().regex(/^\d{2}:\d{2}$/, 'Start time must be HH:mm'),
   end_time: z.string().regex(/^\d{2}:\d{2}$/, 'End time must be HH:mm'),
+  capacity: z.coerce.number().int().min(1).max(1000).optional().default(1),
   status: z.enum(['open', 'booked', 'blocked']).optional().default('open'),
 });
 
@@ -157,7 +170,7 @@ export const reviewReplySchema = z.object({
 });
 
 export const reviewStatusSchema = z.object({
-  status: z.enum(['published', 'hidden']),
+  status: z.enum(['pending', 'published', 'hidden', 'declined']),
 });
 
 export const bulkBookingSchema = z.object({
@@ -183,6 +196,10 @@ export const bulkBookingSchema = z.object({
     )
     .min(1)
     .max(52),
+  metadata: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .refine((v) => !v || JSON.stringify(v).length <= 8192, 'Booking metadata is too large'),
 });
 
 export const otpSendSchema = z.object({

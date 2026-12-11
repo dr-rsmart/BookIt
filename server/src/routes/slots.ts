@@ -21,6 +21,16 @@ import {
   isSlotExpiredByCutoff,
 } from '../overlap.js';
 import { businessNow } from '../timezone.js';
+import {
+  addMinutes,
+  conflictsWithBookings,
+  coversWindow,
+  pooledSeatsForWindow,
+  activeBookingWindows,
+  activeVenueEvents,
+  courtBlockedByEvent,
+} from '../availability.js';
+import { inferTemplateId } from '../serializers.js';
 import { parsePagination, setPageHeaders } from '../pagination.js';
 import { badRequest, notFound, accessDenied, conflictError, internalError } from '../errorResponse.js';
 
@@ -99,11 +109,121 @@ router.get('/', optionalAuth, async (req, res) => {
       });
     }
 
-    const pageItems = activeSlots.slice(0, meta.limit);
-    const adjustedTotal = Math.max(0, total - expiredOpenIds.length);
+    // Category requirements: hide open times blocked by bookings + buffer, venue events,
+    // or (when a service length is given) times where the person isn't free for the
+    // whole service. Restaurants only show times with enough seats for the party.
+    const serviceMinutesRaw = Number(req.query.service_minutes ?? req.query.duration_minutes);
+    const serviceMinutes =
+      Number.isFinite(serviceMinutesRaw) && serviceMinutesRaw > 0 ? Math.min(720, Math.round(serviceMinutesRaw)) : 0;
+    const partySizeRaw = Number(req.query.party_size);
+    const partySize = Number.isFinite(partySizeRaw) && partySizeRaw > 0 ? Math.round(partySizeRaw) : 0;
+    let visibleSlots = activeSlots;
+    const openSlots = activeSlots.filter((sl) => sl.status === 'open');
+    if (openSlots.length > 0) {
+      const providerIds = [...new Set(openSlots.map((sl) => sl.providerId))];
+      const providers = await prisma.provider.findMany({
+        where: { id: { in: providerIds } },
+        select: {
+          id: true,
+          bookingBufferMinutes: true,
+          category: true,
+          templateId: true,
+          reservationDurationMinutes: true,
+        },
+      });
+      const providerById = new Map(providers.map((p) => [p.id, p]));
+      const windowsByProvider = new Map<string, Awaited<ReturnType<typeof activeBookingWindows>>>();
+      const eventsByProvider = new Map<string, Awaited<ReturnType<typeof activeVenueEvents>>>();
+      const dayOpenByProvider = new Map<string, typeof activeSlots>();
+      for (const pid of providerIds) {
+        const pidDates = [...new Set(openSlots.filter((sl) => sl.providerId === pid).map((sl) => sl.date))];
+        windowsByProvider.set(pid, await activeBookingWindows(pid, pidDates));
+        eventsByProvider.set(pid, await activeVenueEvents(pid, pidDates));
+        dayOpenByProvider.set(
+          pid,
+          await prisma.slot.findMany({
+            where: { providerId: pid, date: { in: pidDates }, status: { in: ['open', 'booked'] } },
+          }),
+        );
+      }
+      visibleSlots = activeSlots.filter((sl) => {
+        if (sl.status !== 'open') return true;
+        const prov = providerById.get(sl.providerId);
+        const tpl = inferTemplateId(prov?.category, prov?.templateId);
+        const isCapacity = (sl.capacity ?? 1) > 1 || tpl === 'Restaurants & Cafes';
+        const buffer = prov?.bookingBufferMinutes ?? 0;
+        const dayOpen = (dayOpenByProvider.get(sl.providerId) ?? []).filter((d) => d.date === sl.date);
+        if (tpl === 'Restaurants & Cafes') {
+          // Seats are pooled restaurant-wide across sections for the full reservation length.
+          const end = addMinutes(sl.startTime, prov?.reservationDurationMinutes ?? 60);
+          const pool = pooledSeatsForWindow(dayOpen, sl.startTime, end);
+          if (pool && pool.remaining < Math.max(1, partySize)) return false;
+          return true;
+        }
+        const end = !isCapacity && serviceMinutes > 0 ? addMinutes(sl.startTime, serviceMinutes) : sl.endTime;
+        if (courtBlockedByEvent({ ...sl, endTime: end }, eventsByProvider.get(sl.providerId) ?? [])) return false;
+        if (isCapacity) return true;
+        const windows = (windowsByProvider.get(sl.providerId) ?? []).filter(
+          (w) => w.professionalId === sl.professionalId,
+        );
+        if (conflictsWithBookings({ date: sl.date, startTime: sl.startTime, endTime: end }, windows, buffer)) {
+          return false;
+        }
+        if (serviceMinutes > 0) {
+          const mine = dayOpen.filter(
+            (d) => d.professionalId === sl.professionalId && d.status === 'open' && (d.capacity ?? 1) <= 1,
+          );
+          if (!coversWindow(sl.startTime, end, mine)) return false;
+        }
+        return true;
+      });
+    }
+
+    // Customer view of restaurant times: one entry per time with restaurant-wide seats
+    // (e.g. "32/40 seats"), instead of one entry per section.
+    let items = visibleSlots.map(serializeSlot);
+    if (status === 'open' && !isBusinessStaff(req.authUser) && visibleSlots.length > 0) {
+      const restaurantIds = new Set(
+        (
+          await prisma.provider.findMany({
+            where: { id: { in: [...new Set(visibleSlots.map((s) => s.providerId))] } },
+            select: { id: true, category: true, templateId: true },
+          })
+        )
+          .filter((p) => inferTemplateId(p.category, p.templateId) === 'Restaurants & Cafes')
+          .map((p) => p.id),
+      );
+      if (restaurantIds.size > 0) {
+        const merged = new Map<string, (typeof items)[number]>();
+        const out: typeof items = [];
+        for (const s of items) {
+          if (!restaurantIds.has(s.provider_id)) {
+            out.push(s);
+            continue;
+          }
+          const key = s.provider_id + '|' + s.date + '|' + s.start_time + '|' + s.end_time;
+          const existing = merged.get(key);
+          if (!existing) {
+            const copy = { ...s };
+            merged.set(key, copy);
+            out.push(copy);
+          } else {
+            existing.capacity = (existing.capacity ?? 1) + (s.capacity ?? 1);
+            existing.seats_booked = (existing.seats_booked ?? 0) + (s.seats_booked ?? 0);
+          }
+        }
+        items = out;
+      }
+    }
+
+    const pageItems = items.slice(0, meta.limit);
+    const adjustedTotal = Math.max(
+      0,
+      total - expiredOpenIds.length - (activeSlots.length - visibleSlots.length) - (visibleSlots.length - items.length),
+    );
     setPageHeaders(res, adjustedTotal, meta);
     return res.json({
-      items: pageItems.map(serializeSlot),
+      items: pageItems,
       total: adjustedTotal,
       limit: meta.limit,
       offset: meta.offset,
@@ -147,9 +267,47 @@ router.get('/next-available', optionalAuth, async (req, res) => {
       take: 30,
     });
 
-    const next = candidates.find(
+    const notExpired = candidates.filter(
       (s) => !isSlotExpiredByCutoff(s.date, s.startTime, s.cutoffMinutes, today, nowTimeStr),
     );
+    const naProvider = await prisma.provider.findUnique({
+      where: { id: providerId },
+      select: { bookingBufferMinutes: true },
+    });
+    const naBuffer = naProvider?.bookingBufferMinutes ?? 0;
+    let naServiceMinutes = 0;
+    if (serviceId) {
+      const svc = await prisma.service.findUnique({
+        where: { id: serviceId },
+        select: { durationMinutes: true, providerId: true },
+      });
+      if (svc && svc.providerId === providerId) naServiceMinutes = svc.durationMinutes || 0;
+    }
+    const naDates = [...new Set(notExpired.map((s) => s.date))];
+    const [naWindows, naEvents, naDayOpen] = await Promise.all([
+      activeBookingWindows(providerId, naDates),
+      activeVenueEvents(providerId, naDates),
+      naServiceMinutes > 0
+        ? prisma.slot.findMany({ where: { providerId, date: { in: naDates }, status: 'open' } })
+        : Promise.resolve([]),
+    ]);
+    const next = notExpired.find((s) => {
+      const isCapacity = (s.capacity ?? 1) > 1;
+      const end = !isCapacity && naServiceMinutes > 0 ? addMinutes(s.startTime, naServiceMinutes) : s.endTime;
+      if (courtBlockedByEvent({ ...s, endTime: end }, naEvents)) return false;
+      if (isCapacity) return true;
+      const windows = naWindows.filter((w) => w.professionalId === s.professionalId);
+      if (conflictsWithBookings({ date: s.date, startTime: s.startTime, endTime: end }, windows, naBuffer)) {
+        return false;
+      }
+      if (naServiceMinutes > 0) {
+        const mine = naDayOpen.filter(
+          (d) => d.date === s.date && d.professionalId === s.professionalId && (d.capacity ?? 1) <= 1,
+        );
+        if (!coversWindow(s.startTime, end, mine)) return false;
+      }
+      return true;
+    });
 
     return res.json({ slot: next ? serializeSlot(next) : null });
   } catch (err) {
@@ -196,6 +354,12 @@ router.post('/', requireAuth, async (req, res) => {
         ? Math.max(0, Math.min(1440, Math.round(Number(rawCutoff))))
         : 15;
 
+    const rawCapacity = body.capacity;
+    const capacity =
+      rawCapacity !== undefined && rawCapacity !== null && !Number.isNaN(Number(rawCapacity))
+        ? Math.max(1, Math.min(1000, Math.round(Number(rawCapacity))))
+        : 1;
+
     const created = await prisma.slot.create({
       data: {
         providerId,
@@ -205,6 +369,7 @@ router.post('/', requireAuth, async (req, res) => {
         startTime,
         endTime,
         cutoffMinutes,
+        capacity,
         status: body.status === 'blocked' ? 'blocked' : 'open',
       },
     });
@@ -248,6 +413,7 @@ router.post('/bulk', requireAuth, async (req, res) => {
       startTime: string;
       endTime: string;
       cutoffMinutes: number;
+      capacity: number;
       status: 'open' | 'blocked';
     }
 
@@ -267,6 +433,11 @@ router.post('/bulk', requireAuth, async (req, res) => {
         startTime: String(item.start_time || item.startTime),
         endTime: String(item.end_time || item.endTime),
         cutoffMinutes: parsedCutoff,
+        capacity: (() => {
+          const raw = item.capacity ?? req.body?.capacity;
+          const n = Number(raw);
+          return Number.isFinite(n) && n >= 1 ? Math.min(1000, Math.round(n)) : 1;
+        })(),
         status: (item.status === 'blocked' ? 'blocked' : 'open') as 'open' | 'blocked',
       };
     });
@@ -289,6 +460,11 @@ router.post('/bulk', requireAuth, async (req, res) => {
     });
 
     const { accepted, skippedCount } = filterNonOverlappingSlots(candidates, existingSlots);
+
+    // Category requirement: overlapping open times are an explicit error, not a silent skip.
+    if (skippedCount > 0) {
+      return conflictError(res, 'Cannot add: some slots overlap existing availability.');
+    }
 
     const result =
       accepted.length > 0

@@ -118,11 +118,12 @@ router.post('/', requireAuth, validate(reviewCreateSchema), async (req, res) => 
       providerId,
     });
     const serialized = serializeReview(created);
-    broadcastEvent('review:created', { review: serialized }, { providerId, public: true });
+    // Pending reviews are private: only the business (and the author) are told.
+    broadcastEvent('review:created', { review: serialized }, { providerId, customerId: authUser.id });
     void notifyUser({
       providerId,
       type: 'review_created',
-      title: `New ${created.rating}★ review from ${created.customerName}`,
+      title: `New ${created.rating}★ review from ${created.customerName} — awaiting approval`,
       body: created.comment || `${created.rating}/5 stars for ${booking.serviceName}.`,
       data: { reviewId: created.id, providerId, rating: created.rating },
     });
@@ -147,7 +148,13 @@ router.patch('/:id/reply', requireAuth, validate(reviewReplySchema), async (req,
       data: { reply: replyText, repliedAt: replyText ? new Date() : null },
     });
     const serialized = serializeReview(updated);
-    broadcastEvent('review:updated', { review: serialized }, { providerId: updated.providerId, public: true });
+    broadcastEvent(
+      'review:updated',
+      { review: serialized },
+      updated.status === 'published'
+        ? { providerId: updated.providerId, public: true }
+        : { providerId: updated.providerId, customerId: updated.customerId },
+    );
     return res.json(serialized);
   } catch (err) {
     logger.error({ err }, '[reviews] Reply error:');
@@ -157,18 +164,39 @@ router.patch('/:id/reply', requireAuth, validate(reviewReplySchema), async (req,
 
 router.patch('/:id/status', requireAuth, validate(reviewStatusSchema), async (req, res) => {
   try {
-    if (!isMasterAuthorized(req.authUser, req.path)) {
-      return accessDenied(res, 'Platform Master access required.');
-    }
     const id = String(req.params.id);
     const existing = await prisma.review.findUnique({ where: { id } });
     if (!existing) return notFound(res, 'Review');
+    // Each business approves or declines its own reviews; Master keeps override.
+    const manages = await canManageProvider(req.authUser!, existing.providerId);
+    if (!manages && !isMasterAuthorized(req.authUser, req.path)) {
+      return accessDenied(res, 'Only the business or Platform Master can moderate this review.');
+    }
     const updated = await prisma.review.update({
       where: { id },
       data: { status: req.body.status },
     });
+    logAudit({
+      entity: 'Review',
+      entityId: updated.id,
+      action: 'status_' + req.body.status,
+      actorId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
+      actorRole: req.authUser!.role,
+      ipAddress: getClientIp(req),
+      providerId: updated.providerId,
+    });
     const serialized = serializeReview(updated);
-    broadcastEvent('review:updated', { review: serialized }, { providerId: updated.providerId, public: true });
+    // Public listeners only learn about approvals (or removals of a published review);
+    // the review body is only included once it is public.
+    const wasOrIsPublic = updated.status === 'published' || existing.status === 'published';
+    broadcastEvent(
+      'review:updated',
+      updated.status === 'published' ? { review: serialized } : { reviewId: updated.id, status: updated.status },
+      wasOrIsPublic
+        ? { providerId: updated.providerId, public: true }
+        : { providerId: updated.providerId, customerId: updated.customerId },
+    );
     return res.json(serialized);
   } catch (err) {
     logger.error({ err }, '[reviews] Status error:');

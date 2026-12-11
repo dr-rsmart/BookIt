@@ -30,6 +30,7 @@ export const MAX_ADDONS_TOTAL = 100_000;
 export function computeCustomerPrice(
   servicePrice: Prisma.Decimal | number | string | null | undefined,
   metadata: unknown,
+  providerAddons?: unknown,
 ): Prisma.Decimal | null {
   const baseNum =
     servicePrice != null && servicePrice !== '' && Number.isFinite(Number(servicePrice))
@@ -41,13 +42,28 @@ export function computeCustomerPrice(
       ? (metadata as Record<string, unknown>)
       : {};
 
+  const ownerAddons = Array.isArray(providerAddons)
+    ? new Map(
+        (providerAddons as Array<Record<string, unknown>>)
+          .filter((a) => a && typeof a === 'object' && typeof a.id === 'string')
+          .map((a) => [String(a.id), Number(a.price) || 0] as const),
+      )
+    : null;
+
   let addons = 0;
   if (Array.isArray(meta.addons)) {
     for (const entry of meta.addons) {
       if (entry && typeof entry === 'object') {
+        const id = (entry as Record<string, unknown>).id;
         const p = Number((entry as Record<string, unknown>).price);
-        if (Number.isFinite(p) && p > 0) {
-          const trusted = catalogAddonPrice((entry as Record<string, unknown>).id, p);
+        if (ownerAddons) {
+          // Owner-defined extras: the business's own catalog is authoritative.
+          const ownerPrice = typeof id === 'string' ? ownerAddons.get(id) : undefined;
+          if (ownerPrice !== undefined && ownerPrice > 0) {
+            addons += Math.min(ownerPrice, MAX_ADDONS_TOTAL);
+          }
+        } else if (Number.isFinite(p) && p > 0) {
+          const trusted = catalogAddonPrice(id, p);
           addons += Math.min(trusted, MAX_ADDONS_TOTAL);
         }
       }

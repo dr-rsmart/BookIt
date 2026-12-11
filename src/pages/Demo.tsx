@@ -28,6 +28,7 @@ import {
   BROWSE_CATEGORIES,
   getCategoryMeta,
   resolveCategoryTemplate,
+  resolveBusinessTemplate,
   cn,
 } from '../lib/utils';
 
@@ -221,7 +222,7 @@ export default function Demo() {
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {filteredProviders.map((provider) => {
               const { Icon } = getCategoryMeta(provider.category);
-              const template = resolveCategoryTemplate(provider.category, provider.template_id);
+              const template = resolveBusinessTemplate(provider);
               const isCurrentActive = user?.providerId === provider.id;
               const isBusy = loadingKey === provider.id;
 

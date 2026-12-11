@@ -120,7 +120,9 @@ async function createSlotFixture(startTime: string, endTime: string) {
 
 async function bookSlot(slot: any, cookie: string, key: string) {
   const svcRes = await fetch(`${baseUrl}/api/services?provider_id=${providerId}&active=true`);
-  const service = ((await svcRes.json()) as any).items[0];
+  const svcs = ((await svcRes.json()) as any).items as any[];
+  // 30-minute fixture slots → pick a service that fits entirely.
+  const service = svcs.find((s) => s.duration_minutes <= 30) || svcs[0];
   const res = await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookie, 'Idempotency-Key': key },
@@ -231,6 +233,13 @@ describe('Sprint 2 — outbox delivery ladder (P4′)', () => {
     expect(job).toBeTruthy();
     expect(job!.status).toBe('pending');
 
+    // Age this job to the epoch so the tick (oldest-first, 50 per tick) claims it
+    // deterministically even when the database holds a backlog of other due jobs.
+    await prisma.notificationOutbox.update({
+      where: { id: job!.id },
+      data: { nextAttemptAt: new Date(0) },
+    });
+
     // Provider "booking_new" email carries the rich card + dashboard CTA + contact.
     let provJob: any = null;
     const provDeadline = Date.now() + 5000;
@@ -256,7 +265,7 @@ describe('Sprint 2 — outbox delivery ladder (P4′)', () => {
     // Force to the final attempt → dead-letter.
     await prisma.notificationOutbox.update({
       where: { id: job!.id },
-      data: { attempts: 3, nextAttemptAt: new Date(Date.now() - 1000) },
+      data: { attempts: 3, nextAttemptAt: new Date(0) },
     });
     await runOutboxTick();
     const after4 = await prisma.notificationOutbox.findUnique({ where: { id: job!.id } });

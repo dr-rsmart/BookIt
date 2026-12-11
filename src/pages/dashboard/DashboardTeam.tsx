@@ -29,7 +29,7 @@ import {
   ImageUpload,
   Spinner,
 } from '../../components/ui';
-import { cn, resolveCategoryTemplate } from '../../lib/utils';
+import { cn, resolveBusinessTemplate } from '../../lib/utils';
 
 function ProfessionalModal({
   providerId,
@@ -310,7 +310,7 @@ export default function DashboardTeam() {
   if (!provider) return <Navigate to="/dashboard" replace />;
 
   const refresh = () => void loadAll(provider.id);
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
 
   return (
     <div>

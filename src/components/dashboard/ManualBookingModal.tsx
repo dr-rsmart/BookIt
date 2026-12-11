@@ -29,6 +29,8 @@ import {
   Select,
   Textarea,
 } from '../ui';
+import CategoryBookingIntake from '../booking/CategoryBookingIntake';
+import type { BookingMetadata } from '../../../contracts';
 import {
   cn,
   todayStr,
@@ -37,7 +39,7 @@ import {
   minutesToTime,
   formatTime12,
   formatZAR,
-  resolveCategoryTemplate,
+  resolveBusinessTemplate,
   isSlotExpiredByCutoff,
 } from '../../lib/utils';
 
@@ -73,11 +75,14 @@ export default function ManualBookingModal({
   const [status, setStatus] = useState<'confirmed' | 'pending'>('confirmed');
   const [repeatWeeks, setRepeatWeeks] = useState('1');
   const [notes, setNotes] = useState('');
+  const [metadata, setMetadata] = useState<BookingMetadata>({});
 
   const template = useMemo(
-    () => resolveCategoryTemplate(provider.category, provider.template_id),
+    () => resolveBusinessTemplate(provider),
     [provider.category, provider.template_id],
   );
+
+  const isRestaurant = template.id === 'Restaurants & Cafes';
 
   // Load services and professionals when modal opens
   useEffect(() => {
@@ -152,8 +157,8 @@ export default function ManualBookingModal({
     const now = new Date();
     return slots.filter((s) => {
       if (s.status !== 'open') return false;
-      if (professionalId && s.professional_id !== professionalId) return false;
-      if (serviceId && s.service_id && s.service_id !== serviceId) return false;
+      if (!isRestaurant && professionalId && s.professional_id !== professionalId) return false;
+      if (!isRestaurant && serviceId && s.service_id && s.service_id !== serviceId) return false;
       if (isSlotExpiredByCutoff(s.date, s.start_time, s.cutoff_minutes ?? provider.slot_cutoff_minutes, now)) {
         return false;
       }
@@ -189,6 +194,26 @@ export default function ManualBookingModal({
 
     if (timeMode === 'slot' && !chosenSlot) {
       toast.error('Please pick an open slot or switch to Custom date & time.');
+      return;
+    }
+
+    // Same category rules as the customer form (server is authoritative).
+    if (isRestaurant && !(Number(metadata.party_size) >= 1)) {
+      toast.error('Please enter the party size.');
+      return;
+    }
+    if (template.id === 'Home & Trade Services' && !String(metadata.service_address || '').trim()) {
+      toast.error('Please enter the service address.');
+      return;
+    }
+    if (
+      template.id === 'Automotive' &&
+      (!String(metadata.vehicle_reg || '').trim() ||
+        !String(metadata.vehicle_vin || '').trim() ||
+        !String(metadata.odometer_km || '').trim() ||
+        !String(metadata.visit_reason || '').trim())
+    ) {
+      toast.error('Vehicle registration, VIN, mileage and reason for visit are all required.');
       return;
     }
 
@@ -232,9 +257,11 @@ export default function ManualBookingModal({
           notes: notes.trim(),
           status,
         }));
+        // Recurring bookings carry the same details (address, vehicle, party size…).
         const bulkRes = await bookingsApi.bulkCreate({
           provider_id: provider.id,
           items,
+          metadata: { ...metadata, template_id: template.id },
         });
         if (bulkRes.skippedCount > 0) {
           toast.warning(
@@ -273,6 +300,7 @@ export default function ManualBookingModal({
         notes: notes.trim(),
         status,
         metadata: {
+          ...metadata,
           template_id: template.id,
           manual_booking: true,
         },
@@ -284,6 +312,7 @@ export default function ManualBookingModal({
       setCustomerPhone('');
       setCustomerEmail('');
       setNotes('');
+      setMetadata({});
       setSelectedSlotId('');
       onCreated?.(created);
     } catch (err: any) {
@@ -447,7 +476,7 @@ export default function ManualBookingModal({
                 )}
               </div>
 
-              {timeMode === 'custom' && (
+              {timeMode === 'custom' && !isRestaurant && (
                 <div>
                   <Label htmlFor="mb-repeat">Repeat weekly (schedule in advance)</Label>
                   <Select
@@ -507,6 +536,11 @@ export default function ManualBookingModal({
                               <Clock className="h-3 w-3" />
                               {formatTime12(slot.start_time)}
                             </span>
+                            {(slot.capacity ?? 1) > 1 && (
+                              <span className="mt-0.5 text-[10px] opacity-75">
+                                {Math.max(0, (slot.capacity ?? 1) - (slot.seats_booked ?? 0))}/{slot.capacity} seats
+                              </span>
+                            )}
                             {proName && (
                               <span className="mt-0.5 max-w-full truncate text-[10px] opacity-75">
                                 {proName}
@@ -584,6 +618,14 @@ export default function ManualBookingModal({
                   </Select>
                 </div>
               </div>
+
+              {/* Same category intake fields as the customer booking form */}
+              <CategoryBookingIntake
+                template={template}
+                metadata={metadata}
+                onChange={setMetadata}
+                provider={provider}
+              />
 
               <div>
                 <Label htmlFor="mb-notes">Notes (optional)</Label>

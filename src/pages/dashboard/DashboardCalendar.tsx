@@ -16,7 +16,7 @@ import {
   formatTime12,
   STATUS_BADGE_CLASSES,
   formatStatusLabel,
-  resolveCategoryTemplate,
+  resolveBusinessTemplate,
 } from '../../lib/utils';
 
 type ViewMode = 'day' | 'week' | 'month' | 'year';
@@ -117,7 +117,7 @@ export default function DashboardCalendar() {
   }
   if (!provider) return <Navigate to="/dashboard" replace />;
 
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
 
   return (
     <div>

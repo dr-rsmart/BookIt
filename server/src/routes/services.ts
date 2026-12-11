@@ -101,6 +101,8 @@ router.post('/', requireAuth, async (req, res) => {
           : Array.isArray(body.professionalIds)
             ? body.professionalIds.map(String)
             : [],
+        kind: body.kind === 'group' ? 'group' : 'private',
+        capacity: Math.max(1, Math.min(1000, Math.round(Number(body.capacity ?? 1) || 1))),
         active: body.active !== false,
       },
     });
@@ -182,6 +184,12 @@ async function handleUpdateService(req: Request, res: Response) {
     }
     if (body.active !== undefined) {
       data.active = Boolean(body.active);
+    }
+    if (body.kind !== undefined) {
+      data.kind = body.kind === 'group' ? 'group' : 'private';
+    }
+    if (body.capacity !== undefined) {
+      data.capacity = Math.max(1, Math.min(1000, Math.round(Number(body.capacity) || 1)));
     }
 
     const updated = await prisma.service.update({

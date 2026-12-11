@@ -256,10 +256,12 @@ describe('BookIt! API Integration', () => {
       ]);
       const pros = ((await prosRes.json()) as any).items;
       const svcs = ((await svcRes.json()) as any).items;
-      if (pros?.length && svcs?.length) {
+      // The 30-minute fixture slot must cover the whole service length.
+      const fitting = (svcs || []).find((s: any) => s.duration_minutes <= 30 && s.kind !== 'group');
+      if (pros?.length && fitting) {
         provider = p;
         pro = pros[0];
-        service = svcs[0];
+        service = fitting;
         break;
       }
     }
@@ -420,10 +422,12 @@ describe('BookIt! API Integration', () => {
       ]);
       const pros = ((await prosRes.json()) as any).items;
       const svcs = ((await svcRes.json()) as any).items;
-      if (pros?.length && svcs?.length) {
+      // The 30-minute fixture slot must cover the whole service length.
+      const fitting = (svcs || []).find((s: any) => s.duration_minutes <= 30 && s.kind !== 'group');
+      if (pros?.length && fitting) {
         provider = p;
         pro = pros[0];
-        service = svcs[0];
+        service = fitting;
         break;
       }
     }
@@ -707,7 +711,10 @@ describe('BookIt! API Integration', () => {
     const approvalSvcRes = await fetch(
       `${baseUrl}/api/services?provider_id=${provider.id}&active=true`,
     );
-    const approvalService = ((await approvalSvcRes.json()) as any).items[0];
+    const approvalServices = ((await approvalSvcRes.json()) as any).items as any[];
+    // 30-minute fixture slot → pick a service that fits it entirely.
+    const approvalService =
+      approvalServices.find((s) => s.duration_minutes <= 30) || approvalServices[0];
     const approvalSlotDate = '2026-12-23';
     const staleApprovalSlot = await prisma.slot.findUnique({
       where: {

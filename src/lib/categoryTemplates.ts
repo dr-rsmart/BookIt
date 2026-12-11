@@ -59,18 +59,18 @@ export interface CategoryTemplateSpec {
   Icon: LucideIcon;
   legacyCategories: string[];
   terminology: CategoryTerminology;
-  /** The 5 terminology summary pills shown on the template picker card */
-  terminologyPills: [string, string, string, string, string];
-  /** The 3 capability chips shown at the bottom of the template picker card */
-  featureChips: [string, string, string];
+  /** Terminology summary pills (5 on the template; fewer once business places are off) */
+  terminologyPills: string[];
+  /** Capability chips (3 on the template; place chips drop when places are off) */
+  featureChips: string[];
   /** Operational stages for the provider dashboard workspace board */
   operationalStages: [string, string, string, string];
-  /** Default resource / room / bay / table labels for this category */
+  /** Legacy example labels — always empty; businesses define their own places */
   defaultResources: string[];
-  /** Optional ZAR add-ons customers can select during booking */
+  /** Legacy template extras — always empty; businesses define their own extras */
   addons: BookingAddonSelection[];
-  /** Wizard 4-step labels tailored to this category */
-  wizardSteps: [string, string, string, string];
+  /** Wizard step labels (3 steps for restaurants & sports, 4 otherwise) */
+  wizardSteps: string[];
   /** Dashboard KPI card descriptors (4 cards) */
   kpiCards: [
     { label: string; hint: string },
@@ -78,9 +78,6 @@ export interface CategoryTemplateSpec {
     { label: string; hint: string },
     { label: string; hint: string },
   ];
-  /** Right-hand operational context panel title in Dashboard Overview */
-  sidePanelTitle: string;
-  sidePanelSubtitle: string;
 }
 
 export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
@@ -110,12 +107,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Stylists', 'Treatment', 'Salon chair', 'Client', 'Appointment'],
     featureChips: ['Stylist chairs', 'Duration & price', 'Treatment menu'],
     operationalStages: ['Booked', 'In chair', 'Processing & finish', 'Completed'],
-    defaultResources: ['Chair 1', 'Chair 2', 'Chair 3', 'Treatment Suite A'],
-    addons: [
-      { id: 'bond_gloss', label: 'Bond-building botanical gloss', price: 280 },
-      { id: 'scalp_ritual', label: 'Express steam & scalp massage ritual', price: 180 },
-      { id: 'brow_tint', label: 'Brow shape & tint add-on', price: 160 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Treatment', 'Stylist', 'Time slot', 'Client & confirm'],
     kpiCards: [
       { label: 'Appointments today', hint: 'stylist chairs & suites active' },
@@ -123,8 +116,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Awaiting confirmation', hint: 'new client requests' },
       { label: "Today's salon revenue", hint: 'treatments & retail add-ons' },
     ],
-    sidePanelTitle: 'Chair & suite utilisation',
-    sidePanelSubtitle: 'Active treatment stations and formula notes',
   },
   {
     id: 'Healthcare',
@@ -152,8 +143,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Practitioners', 'Consultation', 'Consulting room', 'Patient', 'Appointment'],
     featureChips: ['Room schedule', 'Medical aid / private', 'Appointment length'],
     operationalStages: ['Scheduled', 'In waiting room', 'In consultation', 'Completed'],
-    defaultResources: ['Consulting Room 1', 'Consulting Room 2', 'Consulting Room 3', 'Procedure Room'],
-    addons: [],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Consultation', 'Practitioner', 'Time slot', 'Patient & medical aid'],
     kpiCards: [
       { label: 'Patients today', hint: 'across active consulting rooms' },
@@ -161,8 +152,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'In waiting room / pending', hint: 'awaiting practitioner' },
       { label: 'Completed billing', hint: 'medical aid & private tariffs' },
     ],
-    sidePanelTitle: 'Waiting room & medical aid split',
-    sidePanelSubtitle: 'Live patient queue and scheme verification',
   },
   {
     id: 'Fitness & Classes',
@@ -190,11 +179,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Instructors', 'Class / session', 'Studio', 'Member', 'Spot'],
     featureChips: ['Class capacity', 'Studio / zone', 'Drop-in / pass'],
     operationalStages: ['Spot reserved', 'Checked in', 'In class', 'Attended'],
-    defaultResources: ['Studio 1 — Reformer', 'Studio 2 — Sweat / HIIT', 'Mind & Body Loft'],
-    addons: [
-      { id: 'grip_socks', label: 'Studio grip socks pair', price: 120 },
-      { id: 'towel_electrolyte', label: 'Chilled towel & electrolyte water', price: 65 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Class / session', 'Instructor', 'Timetable & spot', 'Pass & confirm'],
     kpiCards: [
       { label: 'Spots booked today', hint: 'across scheduled classes' },
@@ -202,8 +188,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Waitlist & pending', hint: 'members awaiting a spot' },
       { label: 'Drop-in & pass revenue', hint: 'completed sessions' },
     ],
-    sidePanelTitle: 'Studio capacity & passes',
-    sidePanelSubtitle: 'Reformer/mat spots and member pass usage',
   },
   {
     id: 'Sport Facilities',
@@ -212,8 +196,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     Icon: Trophy,
     legacyCategories: [],
     terminology: {
-      teamSingular: 'Coach / court',
-      teamPlural: 'Coaches / staff',
+      teamSingular: 'Court',
+      teamPlural: 'Courts',
       serviceSingular: 'Court / lane',
       servicePlural: 'Courts & hire rates',
       resourceSingular: 'Court',
@@ -224,28 +208,22 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       bookingPlural: 'Court slots',
       scheduleTitle: 'Courts & Field Grid',
       servicesNavLabel: 'Courts & hire rates',
-      teamNavLabel: 'Coaches & staff',
+      teamNavLabel: 'Courts & facilities',
       bookingsNavLabel: 'Court slots',
       bookCtaLabel: 'Book a court slot',
     },
-    terminologyPills: ['Coaches / staff', 'Court / lane', 'Court', 'Player', 'Slot'],
+    terminologyPills: ['Courts', 'Court hire', 'Court', 'Player', 'Slot'],
     featureChips: ['Court / field grid', 'Floodlights / equipment', 'Peak & off-peak'],
     operationalStages: ['Court reserved', 'Checked in / Lights on', 'On court', 'Completed'],
-    defaultResources: ['Court 1 — Panoramic Padel', 'Court 2 — Panoramic Padel', 'Court 3 — Covered Padel', 'Centre Tennis Court'],
-    addons: [
-      { id: 'floodlights', label: 'Evening floodlights activation', price: 80 },
-      { id: 'racquet_hire', label: '2 × Carbon padel racquets hire', price: 140 },
-      { id: 'new_balls', label: 'New pressurised tube of 3 balls', price: 130 },
-    ],
-    wizardSteps: ['Sport & court', 'Court / coach', 'Court slot', 'Equipment & confirm'],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
+    wizardSteps: ['Court or event', 'Time & place', 'Details & confirm'],
     kpiCards: [
       { label: 'Court slots today', hint: 'padel, tennis & turf active' },
       { label: 'Upcoming court bookings', hint: 'peak & off-peak slots' },
       { label: 'Open matches / pending', hint: 'looking for players' },
       { label: "Today's court revenue", hint: 'court hire, lights & gear' },
     ],
-    sidePanelTitle: 'Equipment, lights & peak hours',
-    sidePanelSubtitle: 'Floodlight schedule and racquet/ball desk',
   },
   {
     id: 'Tuition',
@@ -273,11 +251,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Tutors', 'Lesson', 'Room / online', 'Student', 'Lesson'],
     featureChips: ['Subject & level', 'Online / in-person', 'Lesson pack'],
     operationalStages: ['Scheduled', 'In lesson', 'Homework / notes', 'Completed'],
-    defaultResources: ['Room A — Maths & Science', 'Room B — Languages', 'Online Video Classroom'],
-    addons: [
-      { id: 'past_paper_pack', label: 'Printed IEB / CAPS past-paper workbook', price: 150 },
-      { id: 'diagnostic_report', label: 'Written diagnostic progress report', price: 220 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Subject & lesson', 'Tutor', 'Lesson slot', 'Student & delivery mode'],
     kpiCards: [
       { label: 'Lessons today', hint: 'in-person & online classroom' },
@@ -285,8 +260,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Trial lessons / pending', hint: 'new student assessments' },
       { label: 'Completed tuition fees', hint: 'single lessons & packs' },
     ],
-    sidePanelTitle: 'Delivery mode & lesson packs',
-    sidePanelSubtitle: 'Online vs in-person split and student notes',
   },
   {
     id: 'Restaurants & Cafes',
@@ -295,8 +268,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     Icon: UtensilsCrossed,
     legacyCategories: [],
     terminology: {
-      teamSingular: 'Host / section',
-      teamPlural: 'Hosts / sections',
+      teamSingular: 'Section',
+      teamPlural: 'Sections',
       serviceSingular: 'Sitting',
       servicePlural: 'Sittings & experiences',
       resourceSingular: 'Table',
@@ -307,27 +280,22 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       bookingPlural: 'Reservations',
       scheduleTitle: 'Floor & Sittings',
       servicesNavLabel: 'Sittings & menus',
-      teamNavLabel: 'Hosts & sections',
+      teamNavLabel: 'Sections',
       bookingsNavLabel: 'Reservations',
       bookCtaLabel: 'Reserve a table',
     },
-    terminologyPills: ['Hosts / sections', 'Sitting', 'Table', 'Guest', 'Reservation'],
+    terminologyPills: ['Sections', 'Reservation', 'Table', 'Guest', 'Reservation'],
     featureChips: ['Table & party size', 'Sitting times', 'Dietary notes'],
     operationalStages: ['Reserved', 'Seated / Drinks', 'Mains / Course 2', 'Bill & Turned'],
-    defaultResources: ['Main Dining Room', 'Covered Courtyard', "Chef's Counter", 'Private Dining Room'],
-    addons: [
-      { id: 'welcome_mcc', label: 'MCC Cap Classique arrival toast', price: 320 },
-      { id: 'celebration_plate', label: 'Artisan celebration cake & candle', price: 380 },
-    ],
-    wizardSteps: ['Sitting & menu', 'Dining section', 'Sitting time', 'Party & dietary notes'],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
+    wizardSteps: ['Date & time', 'Party & details', 'Review & confirm'],
     kpiCards: [
       { label: 'Reservations today', hint: 'lunch & dinner sittings' },
       { label: 'Upcoming tables', hint: 'confirmed table bookings' },
       { label: 'Large parties / pending', hint: 'awaiting floor allocation' },
       { label: 'Tasting & pre-book value', hint: 'set menus & experiences' },
     ],
-    sidePanelTitle: 'Floor sections & dietary alerts',
-    sidePanelSubtitle: 'Covers booked, celebrations and kitchen flags',
   },
   {
     id: 'Catering & Events',
@@ -355,11 +323,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Coordinators', 'Package', 'Event date', 'Client', 'Event booking'],
     featureChips: ['Guest count', 'Menu / package tier', 'Event date & setup'],
     operationalStages: ['Date hold / Quote', 'Tasting & Menu locked', 'Kitchen prep & load', 'Event delivered'],
-    defaultResources: ['Full-Service Brigade A', 'Harvest & Platter Team B', 'Tasting Kitchen'],
-    addons: [
-      { id: 'waitstaff_bar', label: 'Dedicated waitstaff & mobile bar team', price: 2400 },
-      { id: 'stoneware_linen', label: 'Artisan stoneware, glassware & linen hire', price: 1650 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Menu package', 'Coordinator', 'Event date & time', 'Guest count & dietary'],
     kpiCards: [
       { label: 'Events & tastings today', hint: 'active catering runs' },
@@ -367,8 +332,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Quotes awaiting deposit', hint: 'provisional date holds' },
       { label: 'Confirmed event revenue', hint: 'packages & staffing add-ons' },
     ],
-    sidePanelTitle: 'Event run sheet & dietary counts',
-    sidePanelSubtitle: 'Guest headcount, Halaal/vegan split and setup times',
   },
   {
     id: 'Venues & Spaces',
@@ -396,12 +359,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Coordinators', 'Space / package', 'Hall / room', 'Hirer', 'Hire booking'],
     featureChips: ['Room capacity & layout', 'Half-day / full-day', 'AV & catering add-ons'],
     operationalStages: ['Provisional hold', 'Deposit & Layout locked', 'Room setup ready', 'Hire completed'],
-    defaultResources: ['The Glass Courtyard', 'Heritage Boardroom', 'Founders Hall', 'Roof Terrace'],
-    addons: [
-      { id: 'av_pa_pack', label: '4K Laser Projector, wireless mics & PA', price: 950 },
-      { id: 'barista_tea', label: 'All-day artisan coffee, tea & pastries', price: 1450 },
-      { id: 'buffet_lunch', label: 'Harvest working lunch buffet', price: 3200 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Space / package', 'Coordinator', 'Hire date & slot', 'Layout & AV add-ons'],
     kpiCards: [
       { label: 'Spaces booked today', hint: 'halls, boardrooms & courtyard' },
@@ -409,8 +368,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Provisional holds', hint: 'awaiting confirmation' },
       { label: 'Venue hire revenue', hint: 'room hire, AV & catering' },
     ],
-    sidePanelTitle: 'Room layouts & AV checklist',
-    sidePanelSubtitle: 'Seating configuration and catering setup',
   },
   {
     id: 'Home & Trade Services',
@@ -438,11 +395,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Technicians', 'Call-out / job', 'Service area', 'Customer', 'Call-out'],
     featureChips: ['Suburb / call-out zone', 'Arrival window', 'Call-out fee'],
     operationalStages: ['Queued', 'Dispatched / En route', 'On site', 'Job signed off'],
-    defaultResources: ['Northern Suburbs Zone', 'Central & City Bowl', 'Southern Suburbs Zone', 'Emergency Rapid Van'],
-    addons: [
-      { id: 'sameday_priority', label: 'Same-day priority dispatch surcharge', price: 250 },
-      { id: 'coc_report', label: 'Compliance inspection & written report', price: 450 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Call-out / trade', 'Technician', 'Arrival window', 'Address & job details'],
     kpiCards: [
       { label: 'Call-outs today', hint: 'scheduled across service zones' },
@@ -450,8 +404,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Unassigned / priority', hint: 'needs dispatch confirmation' },
       { label: 'Completed job revenue', hint: 'call-outs & signed-off work' },
     ],
-    sidePanelTitle: 'Suburb zones & arrival windows',
-    sidePanelSubtitle: 'Field technician dispatch and urgency queue',
   },
   {
     id: 'Automotive',
@@ -479,11 +431,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Technicians', 'Service / repair', 'Workshop bay', 'Vehicle owner', 'Workshop booking'],
     featureChips: ['Vehicle reg & make', 'Bay allocation', 'Drop-off & collection'],
     operationalStages: ['Checked in', 'On hoist / In bay', 'Parts / Road test', 'Ready for collection'],
-    defaultResources: ['Bay 1 — Service Hoist', 'Bay 2 — Service Hoist', 'Bay 3 — Diagnostics & OBD', 'Bay 4 — Brakes & Tyres'],
-    addons: [
-      { id: 'wheel_alignment', label: '3D 4-Wheel Laser Alignment check', price: 480 },
-      { id: 'aircon_sanitize', label: 'Aircon antibacterial flush & gas check', price: 390 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Service / repair', 'Technician', 'Drop-off slot', 'Vehicle reg & confirm'],
     kpiCards: [
       { label: 'Vehicles in today', hint: 'allocated across workshop bays' },
@@ -491,8 +440,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Awaiting approval', hint: 'new vehicle bookings' },
       { label: 'Workshop revenue', hint: 'completed job cards' },
     ],
-    sidePanelTitle: 'Workshop bays & vehicle job cards',
-    sidePanelSubtitle: 'Registrations, hoist allocation and collection status',
   },
   {
     id: 'Pet Services',
@@ -520,12 +467,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Groomers / carers', 'Groom / stay', 'Kennel / table', 'Pet owner', 'Booking'],
     featureChips: ['Pet breed & size', 'Coat / temperament notes', 'Single slot or multi-day'],
     operationalStages: ['Checked in', 'Bath & Blow-dry', 'Clip & Styling', 'Ready for pick-up'],
-    defaultResources: ['Table 1 — Small & Toy', 'Table 2 — Medium & Large', 'Table 3 — Cat & Quiet Suite', 'Luxury Day Kennel'],
-    addons: [
-      { id: 'deshed_mask', label: 'Undercoat de-shedding & oatmeal mask', price: 160 },
-      { id: 'dental_paw_balm', label: 'Enzymatic teeth clean & organic paw balm', price: 110 },
-      { id: 'tick_flea_rinse', label: 'Botanical tick & flea conditioning rinse', price: 120 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Groom / stay', 'Groomer / carer', 'Arrival slot', 'Pet profile & confirm'],
     kpiCards: [
       { label: 'Pets in today', hint: 'grooming tables & day suites' },
@@ -533,8 +476,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Awaiting confirmation', hint: 'new pet profiles' },
       { label: "Today's pet revenue", hint: 'completed grooms & add-ons' },
     ],
-    sidePanelTitle: 'Kennel & grooming table status',
-    sidePanelSubtitle: 'Breed size brackets and temperament handling notes',
   },
   {
     id: 'Photography & Creative Services',
@@ -562,12 +503,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Photographers', 'Shoot package', 'Studio / location', 'Client', 'Shoot'],
     featureChips: ['Studio vs on-location', 'Deliverables & edits', 'Weather backup'],
     operationalStages: ['Shoot booked', 'On set / Shooting', 'Culling & Retouching', 'Gallery delivered'],
-    defaultResources: ['Cyclorama Studio A', 'Natural Light Loft B', 'On-Location Mobile Rig'],
-    addons: [
-      { id: 'extra_retouched', label: '+10 High-end retouched images', price: 950 },
-      { id: 'hmua_artist', label: 'On-set Hair & Makeup Artist (HMUA)', price: 1400 },
-      { id: 'express_48h', label: 'Express 48-hour gallery turnaround', price: 850 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Shoot package', 'Photographer', 'Date & call time', 'Location & creative add-ons'],
     kpiCards: [
       { label: 'Shoots today', hint: 'in-studio & on-location' },
@@ -575,8 +512,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'In editing / pending', hint: 'galleries & new inquiries' },
       { label: 'Completed shoot value', hint: 'packages & creative add-ons' },
     ],
-    sidePanelTitle: 'Deliverables & studio vs location',
-    sidePanelSubtitle: 'Call times, golden hour flags and retouching queue',
   },
   {
     id: 'Professional Consultations',
@@ -604,11 +539,8 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
     terminologyPills: ['Advisors', 'Consultation', 'Meeting room / call', 'Client', 'Consultation'],
     featureChips: ['Video or in-person', 'Matter / reference', 'Retainer / hourly'],
     operationalStages: ['Intake & Conflict check', 'Docs reviewed', 'In consultation', 'Completed & Billed'],
-    defaultResources: ['Boardroom 1 (In-person)', 'Partner Suite 2', 'Microsoft Teams / Zoom Video'],
-    addons: [
-      { id: 'doc_pack_review', label: 'Pre-consultation document pack review', price: 950 },
-      { id: 'written_memo', label: 'Written advisory summary & action memo', price: 1250 },
-    ],
+    defaultResources: [], // owner-defined via business settings (resources)
+    addons: [], // owner-defined via business settings (extras)
     wizardSteps: ['Consultation', 'Advisor', 'Date & time', 'Format & matter intake'],
     kpiCards: [
       { label: 'Consultations today', hint: 'boardroom & video advisory' },
@@ -616,8 +548,6 @@ export const CATEGORY_TEMPLATES: CategoryTemplateSpec[] = [
       { label: 'Conflict check / pending', hint: 'awaiting intake clearance' },
       { label: 'Completed fee revenue', hint: 'advisory & retainer sessions' },
     ],
-    sidePanelTitle: 'Matter intake & meeting format',
-    sidePanelSubtitle: 'Video vs in-person split and conflict-check status',
   },
 ];
 
@@ -647,6 +577,85 @@ export function resolveCategoryTemplate(
 
   // Fallback to Professional Consultations (which also maps 'Other')
   return CATEGORY_TEMPLATES[CATEGORY_TEMPLATES.length - 1];
+}
+
+/** Customer-facing labels an owner can rename in business settings. */
+export const EDITABLE_TERMINOLOGY_KEYS: Array<{ key: keyof CategoryTerminology; label: string }> = [
+  { key: 'teamSingular', label: 'Team member (one)' },
+  { key: 'teamPlural', label: 'Team members (many)' },
+  { key: 'serviceSingular', label: 'Service (one)' },
+  { key: 'servicePlural', label: 'Services (many)' },
+  { key: 'resourceSingular', label: 'Place (one)' },
+  { key: 'resourcePlural', label: 'Places (many)' },
+  { key: 'customerSingular', label: 'Customer (one)' },
+  { key: 'customerPlural', label: 'Customers (many)' },
+  { key: 'bookingSingular', label: 'Booking (one)' },
+  { key: 'bookingPlural', label: 'Bookings (many)' },
+  { key: 'bookCtaLabel', label: 'Booking button' },
+];
+
+/** Feature chips / KPI hints that describe template places (chairs, rooms, bays…). */
+const PLACE_WORDS =
+  /\b(chairs?|suites?|rooms?|bays?|hoist|studios?|zones?|kennels?|tables?|halls?|lanes?|fields?|courts?|stations?)\b/i;
+
+/**
+ * Applies a business's own configuration on top of the category template:
+ * - owner-renamed labels (terminology overrides);
+ * - template place wording (chairs, consulting rooms, bays…) is removed unless
+ *   the business has switched places on and added its own.
+ * Sports venues keep "court" wording because their courts are the bookable items.
+ */
+export function applyBusinessTerminology(
+  template: CategoryTemplateSpec,
+  provider?: {
+    terminology?: Record<string, string> | null;
+    resources_enabled?: boolean | null;
+    resources?: Array<{ label: string }> | null;
+  } | null,
+): CategoryTemplateSpec {
+  if (!provider) return template;
+  const overrides = provider.terminology ?? {};
+  const terminology: CategoryTerminology = { ...template.terminology };
+  for (const { key } of EDITABLE_TERMINOLOGY_KEYS) {
+    const v = String(overrides[key] ?? '').trim();
+    if (v) terminology[key] = v;
+  }
+  const placesOn = Boolean(provider.resources_enabled) && (provider.resources ?? []).length > 0;
+  const keepCourtWords = template.id === 'Sport Facilities';
+  const dropPlace = (text: string) => !placesOn && !keepCourtWords && PLACE_WORDS.test(text);
+
+  const pills = [
+    terminology.teamPlural,
+    terminology.serviceSingular,
+    placesOn || keepCourtWords ? terminology.resourceSingular : '',
+    terminology.customerSingular,
+    terminology.bookingSingular,
+  ].filter(Boolean);
+
+  return {
+    ...template,
+    terminology,
+    terminologyPills: pills,
+    featureChips: template.featureChips.filter((chip) => !dropPlace(chip)),
+    kpiCards: template.kpiCards.map((card) => ({
+      label: card.label,
+      hint: dropPlace(card.hint) ? 'from your bookings' : card.hint,
+    })) as CategoryTemplateSpec['kpiCards'],
+  };
+}
+
+/** One-call helper: the provider's template with its own labels applied. */
+export function resolveBusinessTemplate(provider: {
+  category?: string | null;
+  template_id?: string | null;
+  terminology?: Record<string, string> | null;
+  resources_enabled?: boolean | null;
+  resources?: Array<{ label: string }> | null;
+}): CategoryTemplateSpec {
+  return applyBusinessTerminology(
+    resolveCategoryTemplate(provider.category, provider.template_id),
+    provider,
+  );
 }
 
 /**

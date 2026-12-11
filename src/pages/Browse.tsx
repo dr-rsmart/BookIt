@@ -13,7 +13,7 @@ import { Input, Skeleton, BookItIcon } from '../components/ui';
 import {
   BROWSE_CATEGORIES,
   getCategoryMeta,
-  resolveCategoryTemplate,
+  resolveBusinessTemplate,
   cn,
 } from '../lib/utils';
 import { useSSE } from '../hooks/useSSE';
@@ -21,7 +21,7 @@ import { useAuth } from '../context/AuthContext';
 
 function ProviderCard({ provider }: { provider: ProviderRecord }) {
   const { Icon, label } = getCategoryMeta(provider.category);
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
   const locationText = [provider.city, provider.country].filter(Boolean).join(', ');
 
   return (

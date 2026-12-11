@@ -21,7 +21,10 @@ import {
 import type { WorkingHoursDay, BookingStatus } from '../../contracts';
 import {
   CATEGORY_TEMPLATES,
+  EDITABLE_TERMINOLOGY_KEYS,
   resolveCategoryTemplate,
+  resolveBusinessTemplate,
+  applyBusinessTerminology,
   formatBookingMetadataBadges,
   getBookingOperationalStage,
   getMatchingCategoriesForFilter,
@@ -30,7 +33,10 @@ import {
 
 export {
   CATEGORY_TEMPLATES,
+  EDITABLE_TERMINOLOGY_KEYS,
   resolveCategoryTemplate,
+  resolveBusinessTemplate,
+  applyBusinessTerminology,
   formatBookingMetadataBadges,
   getBookingOperationalStage,
   getMatchingCategoriesForFilter,

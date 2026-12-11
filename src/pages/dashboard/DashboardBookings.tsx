@@ -13,7 +13,7 @@ import DashboardSubNav from '../../components/dashboard/DashboardSubNav';
 import BookingRow from '../../components/dashboard/BookingRow';
 import ManualBookingModal from '../../components/dashboard/ManualBookingModal';
 import { Spinner } from '../../components/ui';
-import { cn, resolveCategoryTemplate } from '../../lib/utils';
+import { cn, resolveBusinessTemplate } from '../../lib/utils';
 
 const TABS = [
   { key: 'upcoming', label: 'Upcoming' },
@@ -61,7 +61,7 @@ export default function DashboardBookings() {
 
   if (!provider) return <Navigate to="/dashboard" replace />;
 
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
 
   return (
     <div>

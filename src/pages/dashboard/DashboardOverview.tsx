@@ -35,8 +35,9 @@ import BusinessForm from '../../components/dashboard/BusinessForm';
 import CategoryWorkspaceBoard from '../../components/dashboard/CategoryWorkspaceBoard';
 import ManualBookingModal from '../../components/dashboard/ManualBookingModal';
 import ShareBusinessCard from '../../components/dashboard/ShareBusinessCard';
+import PendingReviewsPanel from '../../components/dashboard/PendingReviewsPanel';
 import { Button, Skeleton, Spinner } from '../../components/ui';
-import { getCategoryMeta, resolveCategoryTemplate, formatZAR } from '../../lib/utils';
+import { getCategoryMeta, resolveBusinessTemplate, formatZAR } from '../../lib/utils';
 
 function StatCard({
   label,
@@ -200,7 +201,7 @@ export default function DashboardOverview() {
           ) : (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {browseProviders.map((p) => {
-                const tpl = resolveCategoryTemplate(p.category, p.template_id);
+                const tpl = resolveBusinessTemplate(p);
                 const TplIcon = tpl.Icon;
                 const isBusy = switchingId === p.id;
                 return (
@@ -348,7 +349,7 @@ export default function DashboardOverview() {
   }
 
   const { label: categoryLabel } = getCategoryMeta(provider.category);
-  const template = resolveCategoryTemplate(provider.category, provider.template_id);
+  const template = resolveBusinessTemplate(provider);
   const TemplateIcon = template.Icon;
 
   return (
@@ -426,6 +427,8 @@ export default function DashboardOverview() {
           />
         </div>
 
+        <PendingReviewsPanel providerId={provider.id} />
+
         {!stats ? (
           <div className="mt-10">
             <Skeleton className="h-40 rounded-3xl" />
@@ -435,6 +438,9 @@ export default function DashboardOverview() {
             template={template}
             bookings={todayBookings}
             onChange={() => void loadStats()}
+            resources={
+              provider.resources_enabled ? (provider.resources ?? []).map((r) => r.label) : []
+            }
           />
         )}
       </div>

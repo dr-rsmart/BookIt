@@ -41,6 +41,7 @@ import supportRoutes from './routes/support.js';
 import reviewRoutes from './routes/reviews.js';
 import notificationRoutes from './routes/notifications.js';
 import trackingRoutes from './routes/tracking.js';
+import venueEventRoutes from './routes/venueEvents.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -167,6 +168,7 @@ apiRouter.use('/support', supportRoutes);
 apiRouter.use('/reviews', reviewRoutes);
 apiRouter.use('/notifications', notificationRoutes);
 apiRouter.use('/track', trackingRoutes);
+apiRouter.use('/venue-events', venueEventRoutes);
 
 app.use('/api', apiLimiter, apiRouter);
 app.use('/api/v1', apiLimiter, apiRouter);

@@ -23,6 +23,7 @@ import { validate, blockUserSchema } from '../validation.js';
 import { DEFAULT_PASSWORD } from '../passwords.js';
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from '../authSession.js';
 import { businessNow } from '../timezone.js';
+import { releaseBookingHold } from '../availability.js';
 import { DEFAULT_WORKING_HOURS, inferTemplateId, serializeProvider } from '../serializers.js';
 import { broadcastEvent } from '../sse.js';
 import {
@@ -743,9 +744,8 @@ router.delete('/users/:id', async (req, res) => {
       });
       for (const b of upcoming) {
         await tx.booking.update({ where: { id: b.id }, data: { status: 'cancelled' } });
-        if (b.slotId) {
-          await tx.slot.updateMany({ where: { id: b.slotId }, data: { status: 'open', bookingId: null } });
-        }
+        // Releases pooled seats/places and every covered slot, not just the first.
+        await releaseBookingHold(tx, b);
       }
       await tx.user.delete({ where: { id } });
     });

@@ -12,7 +12,7 @@ import {
   formatZAR,
   type CategoryTemplateSpec,
 } from '../../lib/utils';
-import type { BookingMetadata, BookingAddonSelection } from '../../../contracts';
+import type { BookingMetadata, BookingAddonSelection, ProviderRecord } from '../../../contracts';
 
 function PillSelector({
   options,
@@ -89,14 +89,55 @@ function MultiTagSelector({
   );
 }
 
+/** Template suggestions used until a business sets its own lists. */
+const TUITION_SUBJECTS = [
+  'Mathematics',
+  'Physical Sciences',
+  'English & Literature',
+  'Accounting',
+  'Life Sciences',
+  'Coding & Computer Science',
+];
+const TUITION_LEVELS = [
+  'Primary (Grade 4–7)',
+  'Junior High (Grade 8–9)',
+  'Matric (Grade 10–12 IEB/CAPS)',
+  'Cambridge IGCSE / A-Level',
+  'University / Tertiary',
+];
+const TRADE_CATEGORIES = ['Plumbing & Geysers', 'Electrical & DB', 'Gas & Solar', 'General Maintenance'];
+const PRACTICE_AREAS = [
+  'Corporate & Commercial',
+  'Tax & Structuring',
+  'Estate & Trust Planning',
+  'General Advisory',
+];
+const EVENT_TYPES = [
+  'Private celebration / dinner',
+  'Corporate function / launch',
+  'Wedding reception',
+  'Menu tasting & consultation',
+];
+const SERVICE_STYLES = ['Drop-off harvest platters', 'Staffed buffet & stations', 'Full-service plated'];
+const HIRE_DURATIONS = [
+  'Half-day AM (08:00–12:30)',
+  'Half-day PM (13:30–17:30)',
+  'Full-day (08:00–17:00)',
+  'Evening event',
+];
+const ROOM_LAYOUTS = ['Boardroom', 'Theatre', 'Banquet', 'Classroom', 'Cocktail / Standing'];
+
 export default function CategoryBookingIntake({
   template,
   metadata,
   onChange,
+  provider = null,
 }: {
   template: CategoryTemplateSpec;
   metadata: BookingMetadata;
   onChange: (next: BookingMetadata) => void;
+  /** Owner-defined places & extras come from the business, never the template. */
+  provider?: ProviderRecord | null;
 }) {
   const updateField = <K extends keyof BookingMetadata>(key: K, value: BookingMetadata[K]) => {
     onChange({
@@ -109,6 +150,11 @@ export default function CategoryBookingIntake({
   const selectedAddons: BookingAddonSelection[] = Array.isArray(metadata.addons)
     ? metadata.addons
     : [];
+
+  // Extras are owner-defined per business; nothing shows when none are listed.
+  const availableAddons: BookingAddonSelection[] = provider
+    ? (provider.addons ?? [])
+    : template.addons;
 
   const toggleAddon = (addon: BookingAddonSelection) => {
     const exists = selectedAddons.some((a) => a.id === addon.id);
@@ -126,6 +172,15 @@ export default function CategoryBookingIntake({
 
   const TemplateIcon = template.Icon;
 
+  /**
+   * Choices for a booking question: the business's own list when set (an empty list
+   * hides the question), otherwise the template's suggestions.
+   */
+  const ownedOptions = provider?.intake_options ?? {};
+  const choicesFor = (key: string, fallback: string[]): string[] =>
+    Array.isArray(ownedOptions[key]) ? ownedOptions[key] : fallback;
+  const showQuestion = (key: string, fallback: string[]) => choicesFor(key, fallback).length > 0;
+
   return (
     <div className="space-y-5 rounded-3xl border border-border bg-card p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3.5">
@@ -135,16 +190,19 @@ export default function CategoryBookingIntake({
           </span>
           <div>
             <h3 className="font-display text-base text-foreground">
-              {template.title} details
+              {template.terminology.bookingSingular} details
             </h3>
-            <p className="text-xs text-muted-foreground">
-              {template.featureChips.join(' · ')}
-            </p>
+            {template.featureChips.length > 0 && (
+              <p className="text-xs text-muted-foreground">{template.featureChips.join(' · ')}</p>
+            )}
           </div>
         </div>
 
         {/* Preferred Resource / Room / Bay / Table selector */}
-        {template.defaultResources.length > 0 && (
+        {provider?.resources_enabled &&
+          (provider.resources ?? []).length > 0 &&
+          template.id !== 'Hair, Beauty & Wellness' &&
+          template.id !== 'Restaurants & Cafes' && (
           <div className="w-full sm:w-auto">
             <Select
               aria-label={`Preferred ${template.terminology.resourceSingular}`}
@@ -155,9 +213,9 @@ export default function CategoryBookingIntake({
               <option value="">
                 Any available {template.terminology.resourceSingular.toLowerCase()}
               </option>
-              {template.defaultResources.map((res) => (
-                <option key={res} value={res}>
-                  {res}
+              {(provider.resources ?? []).map((res) => (
+                <option key={res.id} value={res.label}>
+                  {res.label}
                 </option>
               ))}
             </Select>
@@ -219,12 +277,22 @@ export default function CategoryBookingIntake({
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <Label htmlFor="veh-reg">Vehicle registration</Label>
+              <Label htmlFor="veh-reg">Vehicle registration (required)</Label>
               <Input
                 id="veh-reg"
                 placeholder="e.g. CA 482-910 or GP 12 XX"
                 value={metadata.vehicle_reg || ''}
                 onChange={(e) => updateField('vehicle_reg', e.target.value)}
+                className="mt-1.5"
+              />
+            </div>
+            <div>
+              <Label htmlFor="veh-vin">VIN (required)</Label>
+              <Input
+                id="veh-vin"
+                placeholder="17-character vehicle identification number"
+                value={metadata.vehicle_vin || ''}
+                onChange={(e) => updateField('vehicle_vin', e.target.value)}
                 className="mt-1.5"
               />
             </div>
@@ -249,7 +317,7 @@ export default function CategoryBookingIntake({
               />
             </div>
             <div>
-              <Label htmlFor="veh-odo">Approx. odometer (km)</Label>
+              <Label htmlFor="veh-odo">Odometer (km, required)</Label>
               <Input
                 id="veh-odo"
                 placeholder="e.g. 60 000 km"
@@ -267,35 +335,22 @@ export default function CategoryBookingIntake({
               onChange={(val) => updateField('transport_option', val)}
             />
           </div>
+          <div>
+            <Label htmlFor="veh-reason">Reason for visit (required)</Label>
+            <Input
+              id="veh-reason"
+              placeholder="e.g. Major service, brake noise, diagnostics"
+              value={metadata.visit_reason || ''}
+              onChange={(e) => updateField('visit_reason', e.target.value)}
+              className="mt-1.5"
+            />
+          </div>
         </div>
       )}
 
       {/* 3. Fitness & Classes Intake */}
       {template.id === 'Fitness & Classes' && (
         <div className="space-y-4">
-          <div>
-            <Label>Choose your studio spot / station</Label>
-            <div className="mt-2 grid grid-cols-6 gap-2 sm:grid-cols-7">
-              {Array.from({ length: 14 }, (_, i) => i + 1).map((spotNum) => {
-                const isSelected = Number(metadata.spot_number || 4) === spotNum;
-                return (
-                  <button
-                    key={spotNum}
-                    type="button"
-                    onClick={() => updateField('spot_number', spotNum)}
-                    className={cn(
-                      'flex flex-col items-center justify-center rounded-xl border py-2 text-xs font-medium transition',
-                      isSelected
-                        ? 'border-primary bg-primary text-primary-foreground shadow-sm'
-                        : 'border-border bg-secondary/40 text-foreground hover:border-primary/40',
-                    )}
-                  >
-                    <span>Spot {spotNum}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
           <div>
             <Label>Booking pass option</Label>
             <PillSelector
@@ -307,22 +362,24 @@ export default function CategoryBookingIntake({
         </div>
       )}
 
-      {/* 4. Sport Facilities Intake */}
+      {/* 4. Sport Facilities Intake — sports list is the venue's own */}
       {template.id === 'Sport Facilities' && (
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <Label>Sport / facility</Label>
-              <PillSelector
-                options={['Padel', 'Tennis', 'Squash', '5-a-Side Turf']}
-                value={metadata.sport_type || 'Padel'}
-                onChange={(val) => updateField('sport_type', val)}
-              />
-            </div>
+            {showQuestion('sport_type', []) && (
+              <div>
+                <Label>Sport</Label>
+                <PillSelector
+                  options={choicesFor('sport_type', [])}
+                  value={metadata.sport_type || ''}
+                  onChange={(val) => updateField('sport_type', val)}
+                />
+              </div>
+            )}
             <div>
               <Label>Match format</Label>
               <PillSelector
-                options={['Casual booking', 'Open match — find players', 'Coaching session']}
+                options={['Casual booking', 'Open match — find players']}
                 value={metadata.match_type || 'Casual booking'}
                 onChange={(val) => updateField('match_type', val)}
               />
@@ -335,49 +392,42 @@ export default function CategoryBookingIntake({
       {template.id === 'Tuition' && (
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="tuition-subject">Subject</Label>
-              <Select
-                id="tuition-subject"
-                value={metadata.subject || 'Mathematics'}
-                onChange={(e) => updateField('subject', e.target.value)}
-                className="mt-1.5"
-              >
-                {[
-                  'Mathematics',
-                  'Physical Sciences',
-                  'English & Literature',
-                  'Accounting',
-                  'Life Sciences',
-                  'Coding & Computer Science',
-                ].map((subj) => (
-                  <option key={subj} value={subj}>
-                    {subj}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="tuition-level">Academic level</Label>
-              <Select
-                id="tuition-level"
-                value={metadata.academic_level || 'Matric (Grade 10–12 IEB/CAPS)'}
-                onChange={(e) => updateField('academic_level', e.target.value)}
-                className="mt-1.5"
-              >
-                {[
-                  'Primary (Grade 4–7)',
-                  'Junior High (Grade 8–9)',
-                  'Matric (Grade 10–12 IEB/CAPS)',
-                  'Cambridge IGCSE / A-Level',
-                  'University / Tertiary',
-                ].map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {lvl}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            {showQuestion('subject', TUITION_SUBJECTS) && (
+              <div>
+                <Label htmlFor="tuition-subject">Subject</Label>
+                <Select
+                  id="tuition-subject"
+                  value={metadata.subject || ''}
+                  onChange={(e) => updateField('subject', e.target.value)}
+                  className="mt-1.5"
+                >
+                  <option value="">Choose a subject</option>
+                  {choicesFor('subject', TUITION_SUBJECTS).map((subj) => (
+                    <option key={subj} value={subj}>
+                      {subj}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+            {showQuestion('academic_level', TUITION_LEVELS) && (
+              <div>
+                <Label htmlFor="tuition-level">Level</Label>
+                <Select
+                  id="tuition-level"
+                  value={metadata.academic_level || ''}
+                  onChange={(e) => updateField('academic_level', e.target.value)}
+                  className="mt-1.5"
+                >
+                  <option value="">Choose a level</option>
+                  {choicesFor('academic_level', TUITION_LEVELS).map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -400,69 +450,79 @@ export default function CategoryBookingIntake({
         </div>
       )}
 
-      {/* 6. Restaurants & Cafes Intake */}
+      {/* 6. Restaurants & Cafes Intake — party, preference, celebration & dietary */}
       {template.id === 'Restaurants & Cafes' && (
         <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <Label>Party size (guests)</Label>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {[1, 2, 3, 4, 5, 6, 8, 10].map((num) => {
-                  const active = Number(metadata.party_size || 2) === num;
-                  return (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => updateField('party_size', num)}
-                      className={cn(
-                        'flex h-9 w-9 items-center justify-center rounded-full border text-xs font-semibold transition',
-                        active
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-border bg-card text-foreground hover:border-primary/40',
-                      )}
-                    >
-                      {num}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <div>
-              <Label>Sitting</Label>
-              <PillSelector
-                options={['Lunch', 'Dinner', 'Breakfast / Brunch']}
-                value={metadata.sitting || 'Dinner'}
-                onChange={(val) => updateField('sitting', val)}
+          <div>
+            <Label>Party size (guests)</Label>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {[1, 2, 3, 4, 5, 6, 8, 10].map((num) => {
+                const active = Number(metadata.party_size || 0) === num;
+                return (
+                  <button
+                    key={num}
+                    type="button"
+                    onClick={() => updateField('party_size', num)}
+                    className={cn(
+                      'flex h-9 w-9 items-center justify-center rounded-full border text-xs font-semibold transition',
+                      active
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-card text-foreground hover:border-primary/40',
+                    )}
+                  >
+                    {num}
+                  </button>
+                );
+              })}
+              <Input
+                type="number"
+                min="1"
+                max="100"
+                aria-label="Custom party size"
+                placeholder="Other"
+                value={metadata.party_size ?? ''}
+                onChange={(e) => updateField('party_size', Number(e.target.value) || undefined)}
+                className="h-9 w-24"
               />
             </div>
           </div>
 
-          <div>
-            <Label>Seating area preference</Label>
-            <PillSelector
-              options={['Main Dining Room', 'Covered Courtyard', "Chef's Counter", 'Private Dining Room']}
-              value={metadata.seating_area || 'Covered Courtyard'}
-              onChange={(val) => {
-                updateField('seating_area', val);
-              }}
-            />
-          </div>
+          {(provider?.seating_areas ?? []).length > 0 && (
+            <div>
+              <Label>Preferred seating area (optional)</Label>
+              <PillSelector
+                options={provider?.seating_areas ?? []}
+                value={metadata.seating_area || ''}
+                onChange={(val) => updateField('seating_area', val)}
+              />
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                Area requests are not guaranteed — staff allocate areas on arrival, first come
+                first served.
+              </p>
+            </div>
+          )}
 
-          <div>
-            <Label>Occasion & dietary notes</Label>
-            <MultiTagSelector
-              options={[
-                'Birthday',
-                'Anniversary',
-                'Business meal',
-                'Halaal-friendly',
-                'Vegetarian / Vegan',
-                'Gluten-free',
-                'High chair needed',
-              ]}
-              selected={metadata.occasion_tags || []}
-              onChange={(tags) => updateField('occasion_tags', tags)}
-            />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="rest-celebration">Celebration (optional)</Label>
+              <Input
+                id="rest-celebration"
+                placeholder="e.g. Birthday, Anniversary"
+                value={metadata.celebration || ''}
+                onChange={(e) => updateField('celebration', e.target.value)}
+                className="mt-1.5"
+              />
+            </div>
+            <div>
+              <Label htmlFor="rest-allergies">Allergies / dietary notes (optional)</Label>
+              <Input
+                id="rest-allergies"
+                placeholder="e.g. Nut allergy, vegetarian"
+                value={metadata.allergies || ''}
+                onChange={(e) => updateField('allergies', e.target.value)}
+                className="mt-1.5"
+              />
+            </div>
           </div>
         </div>
       )}
@@ -471,26 +531,24 @@ export default function CategoryBookingIntake({
       {template.id === 'Catering & Events' && (
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="cat-event-type">Event type</Label>
-              <Select
-                id="cat-event-type"
-                value={metadata.event_type || 'Private celebration / dinner'}
-                onChange={(e) => updateField('event_type', e.target.value)}
-                className="mt-1.5"
-              >
-                {[
-                  'Private celebration / dinner',
-                  'Corporate function / launch',
-                  'Wedding reception',
-                  'Menu tasting & consultation',
-                ].map((ev) => (
-                  <option key={ev} value={ev}>
-                    {ev}
-                  </option>
-                ))}
-              </Select>
-            </div>
+            {showQuestion('event_type', EVENT_TYPES) && (
+              <div>
+                <Label htmlFor="cat-event-type">Event type</Label>
+                <Select
+                  id="cat-event-type"
+                  value={metadata.event_type || ''}
+                  onChange={(e) => updateField('event_type', e.target.value)}
+                  className="mt-1.5"
+                >
+                  <option value="">Choose an event type</option>
+                  {choicesFor('event_type', EVENT_TYPES).map((ev) => (
+                    <option key={ev} value={ev}>
+                      {ev}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
             <div>
               <Label htmlFor="cat-guests">Estimated guest count</Label>
               <Input
@@ -504,14 +562,16 @@ export default function CategoryBookingIntake({
               />
             </div>
           </div>
-          <div>
-            <Label>Service style</Label>
-            <PillSelector
-              options={['Drop-off harvest platters', 'Staffed buffet & stations', 'Full-service plated']}
-              value={metadata.service_style || 'Staffed buffet & stations'}
-              onChange={(val) => updateField('service_style', val)}
-            />
-          </div>
+          {showQuestion('service_style', SERVICE_STYLES) && (
+            <div>
+              <Label>Service style</Label>
+              <PillSelector
+                options={choicesFor('service_style', SERVICE_STYLES)}
+                value={metadata.service_style || ''}
+                onChange={(val) => updateField('service_style', val)}
+              />
+            </div>
+          )}
           <div>
             <Label htmlFor="cat-venue">Event venue / delivery address</Label>
             <Input
@@ -529,19 +589,16 @@ export default function CategoryBookingIntake({
       {template.id === 'Venues & Spaces' && (
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <Label>Hire duration</Label>
-              <PillSelector
-                options={[
-                  'Half-day AM (08:00–12:30)',
-                  'Half-day PM (13:30–17:30)',
-                  'Full-day (08:00–17:00)',
-                  'Evening event',
-                ]}
-                value={metadata.hire_duration || 'Half-day AM (08:00–12:30)'}
-                onChange={(val) => updateField('hire_duration', val)}
-              />
-            </div>
+            {showQuestion('hire_duration', HIRE_DURATIONS) && (
+              <div>
+                <Label>Hire duration</Label>
+                <PillSelector
+                  options={choicesFor('hire_duration', HIRE_DURATIONS)}
+                  value={metadata.hire_duration || ''}
+                  onChange={(val) => updateField('hire_duration', val)}
+                />
+              </div>
+            )}
             <div>
               <Label htmlFor="venue-guests">Expected attendees</Label>
               <Input
@@ -555,14 +612,16 @@ export default function CategoryBookingIntake({
               />
             </div>
           </div>
-          <div>
-            <Label>Room seating layout</Label>
-            <PillSelector
-              options={['Boardroom', 'Theatre', 'Banquet', 'Classroom', 'Cocktail / Standing']}
-              value={metadata.room_layout || 'Boardroom'}
-              onChange={(val) => updateField('room_layout', val)}
-            />
-          </div>
+          {showQuestion('room_layout', ROOM_LAYOUTS) && (
+            <div>
+              <Label>Seating layout</Label>
+              <PillSelector
+                options={choicesFor('room_layout', ROOM_LAYOUTS)}
+                value={metadata.room_layout || ''}
+                onChange={(val) => updateField('room_layout', val)}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -570,14 +629,16 @@ export default function CategoryBookingIntake({
       {template.id === 'Home & Trade Services' && (
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <Label>Trade category</Label>
-              <PillSelector
-                options={['Plumbing & Geysers', 'Electrical & DB', 'Gas & Solar', 'General Maintenance']}
-                value={metadata.trade_category || 'Plumbing & Geysers'}
-                onChange={(val) => updateField('trade_category', val)}
-              />
-            </div>
+            {showQuestion('trade_category', TRADE_CATEGORIES) && (
+              <div>
+                <Label>Service type</Label>
+                <PillSelector
+                  options={choicesFor('trade_category', TRADE_CATEGORIES)}
+                  value={metadata.trade_category || ''}
+                  onChange={(val) => updateField('trade_category', val)}
+                />
+              </div>
+            )}
             <div>
               <Label>Call-out urgency</Label>
               <PillSelector
@@ -589,7 +650,7 @@ export default function CategoryBookingIntake({
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <Label htmlFor="trade-suburb">Suburb & street address</Label>
+              <Label htmlFor="trade-suburb">Service address (required)</Label>
               <Input
                 id="trade-suburb"
                 placeholder="e.g. 14 Oak Ave, Claremont"
@@ -730,19 +791,16 @@ export default function CategoryBookingIntake({
       {template.id === 'Professional Consultations' && (
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <Label>Practice area</Label>
-              <PillSelector
-                options={[
-                  'Corporate & Commercial',
-                  'Tax & Structuring',
-                  'Estate & Trust Planning',
-                  'General Advisory',
-                ]}
-                value={metadata.practice_area || 'Corporate & Commercial'}
-                onChange={(val) => updateField('practice_area', val)}
-              />
-            </div>
+            {showQuestion('practice_area', PRACTICE_AREAS) && (
+              <div>
+                <Label>Practice area</Label>
+                <PillSelector
+                  options={choicesFor('practice_area', PRACTICE_AREAS)}
+                  value={metadata.practice_area || ''}
+                  onChange={(val) => updateField('practice_area', val)}
+                />
+              </div>
+            )}
             <div>
               <Label>Meeting format</Label>
               <PillSelector
@@ -778,11 +836,11 @@ export default function CategoryBookingIntake({
       )}
 
       {/* Optional Category Add-ons (for templates that define ZAR add-ons) */}
-      {template.addons.length > 0 && (
+      {availableAddons.length > 0 && (
         <div className="space-y-2.5 border-t border-border/60 pt-4">
-          <Label>Optional {template.title.toLowerCase()} add-ons</Label>
+          <Label>Optional extras</Label>
           <div className="grid gap-2.5 sm:grid-cols-2">
-            {template.addons.map((addon) => {
+            {availableAddons.map((addon) => {
               const checked = selectedAddons.some((a) => a.id === addon.id);
               return (
                 <button

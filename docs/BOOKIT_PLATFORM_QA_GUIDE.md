@@ -65,13 +65,16 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
   - 7-day working hours table highlighting closed days.
   - Direct contact links (click-to-call phone number, email, website, street address) and sticky mobile **Book now** bar on phones.
 
-### 3.3 4-Step Appointment Booking Wizard (`/providers/:id/book`)
+### 3.3 Booking Wizard (`/providers/:id/book`)
 - **Screenshot Reference:** `03_Booking_Wizard.png`
-- **Features:**
+- **Standard 4-step flow** (salons, healthcare, fitness, tuition, trades, automotive and others):
   - **Step 1 — Service:** Select the desired treatment, consultation, or workshop service.
   - **Step 2 — Professional:** Choose a specific practitioner assigned to that service, or pick **"Any available"** to view all open slots across the team.
-  - **Step 3 — Date & Time:** Browse dates with open slots and tap an available time window.
-  - **Step 4 — Your Details:** Auto-populated for signed-in users (or enter Name, Email, Phone, and optional Notes). Submitting atomically books the slot and displays the confirmation summary.
+  - **Step 3 — Date & Time:** Only start times where the chosen person is free for the **whole service length plus the business buffer** are shown (e.g. a 45-minute haircut never shows a start with only 30 minutes free).
+  - **Step 4 — Your Details:** Category details (e.g. job address for trades; registration, VIN, mileage and reason for vehicles) plus contact details. Submitting atomically books every slot the service covers and shows the real end time.
+- **Restaurants (3 steps):** 1. date & time (with seats left, e.g. `32/40 seats left`) → 2. party size, optional seating-area preference, celebration, allergies, extras and contact details → 3. review & confirm. Seats are pooled across the whole restaurant and a party reduces seats by its size for the full reservation length. Seating-area requests are not guaranteed.
+- **Sports venues (3 steps):** 1. choose a court or an event/open-play session → 2. choose an available time (or see the event's places left) → 3. details & confirm. No service choice is needed for court hire.
+- **Group classes** show places left per class (e.g. `3/10 places left`).
 
 ### 3.4 Authentication & Account Recovery (`/login`, `/register`, `/forgot-password`)
 - **Screenshot References:** `04_Login.png`, `05_Register.png`
@@ -92,10 +95,17 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 - **Screenshot References:** `07_Dashboard_Overview.png`, `08_Dashboard_Availability.png`, `09_Dashboard_Services.png`, `10_Dashboard_Team.png`, `11_Business_Settings_Profile.png`
 - **Features:**
   - **Overview (`/dashboard`):** Real-time KPI cards (Today's Appointments, Upcoming Bookings, Confirmed Revenue in ZAR, Open Slots), Today's Schedule feed, and filterable All Bookings management (Confirm, Complete, Cancel).
-  - **Availability (`/dashboard/availability`):** Single slot creation plus a **Bulk Slot Generator** (select date range, active weekdays, daily start/end window, slot duration, and professional) with automatic overlap and duplicate filtering.
+  - **Availability (`/dashboard/availability`):** Single slot creation plus a **Bulk Slot Generator** (date, daily start/end window, slot length, weekly repeat, places per slot, and professional). A batch that overlaps existing availability is refused with **"Cannot add: some slots overlap existing availability."** — no duplicates are created. Restaurants open seat times for the whole restaurant (e.g. 40 seats per time). Sports venues also publish **Events & open play** here (date, time, courts and places); event courts are blocked from ordinary hire, and cancelling an event cancels its sign-ups.
+  - **Pending reviews (`/dashboard`):** New customer reviews wait for the business to **Approve** or **Decline**; only approved reviews are public and count towards the rating.
   - **Services (`/dashboard/services`):** Create, edit, activate/deactivate, or delete services; assign specific professionals who perform each service.
   - **Team (`/dashboard/team`):** Manage doctors, stylists, mechanics, dentists, therapists, and trainers with custom avatars and specialties.
-  - **Business Profile (`/dashboard/profile`):** Update business name, category, tagline, description, cover image, South African address, and 7-day working hours, or publish/unpublish (`Published` vs. `Draft`).
+  - **Business Profile (`/dashboard/profile`):** Update business name, category, tagline, description, cover image, South African address, and 7-day working hours, or publish/unpublish (`Published` vs. `Draft`). Category settings also live here:
+    - **Places** (chairs, rooms, bays, tables…) are **off by default**; switch them on to add, rename or remove your own.
+    - **Paid extras** — your own names and ZAR prices; customers see no extras question when none are listed.
+    - **Buffer after each booking** (none to 60 minutes) — blocked time for customer, staff and recurring bookings; appointments still show their real end time.
+    - **Your wording** — rename what customers see (e.g. "Barber" instead of "Stylist") and set your own **booking question choices** (sports, subjects, service types…; type `none` to hide a question).
+    - **Restaurants:** reservation length, preferred seating areas and a **menu PDF** (upload or https link) shown as **View menu** above reviews.
+    - **Automotive:** vehicles per day and the drop-off window.
 
 ### 3.7 Personal Account Profile (`/profile`)
 - **Screenshot Reference:** `12_Account_Settings_Profile.png`
@@ -138,11 +148,11 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 
 ### Q7: What is the fastest way to open availability slots for an entire week or month?
 **A:** Go to **Dashboard → Availability** and use the **Bulk Slot Generator**:
-1. Choose a **Start date** and **End date** (up to 60 days per batch).
-2. Select which days of the week to include (e.g., Mon–Fri).
-3. Set your daily **Window start** (e.g., `09:00`), **Window end** (e.g., `17:00`), and **Slot length** (e.g., `30 min` or `60 min`).
-4. Optionally assign a specific professional.
-5. Tap **Generate slots**. BookIt! automatically skips any time windows that overlap existing slots for that professional, generating up to 500 non-overlapping slots in a single batch.
+1. Choose the team member (restaurants skip this — seats are for the whole restaurant).
+2. Choose a **Date** and how many weeks to **Repeat weekly** (1, 2, 4 or 8).
+3. Set the daily **From** (e.g., `09:00`), **To** (e.g., `17:00`), and **Slot length** (e.g., `30 min` or `60 min`).
+4. Set **Places per slot** (`1` = exclusive booking; more for group classes) or, for restaurants, **Seats at each time**.
+5. Tap **Add slots**. If any new slot would overlap availability that already exists for that person, **nothing is added** and you see "Cannot add: some slots overlap existing availability." Remove or adjust the clashing times and try again. Longer services can use several consecutive slots — customers only see start times where the whole service fits.
 
 ### Q8: Can I temporarily hide my business from the public directory while setting up services?
 **A:** Yes. Go to **Dashboard → Business Profile**, change the **Listing status** from `Published` to `Draft`, and save. While in `Draft` mode, only you (and Platform Masters) can view the business; customers browsing the public directory will not see it until you switch it back to `Published`.
@@ -200,7 +210,9 @@ BookIt! is engineered mobile-first with platform-specific optimizations for both
 | **Top-right badge stays on `Sync` instead of `Live`** | Android / iOS | Device is offline, on a restricted corporate firewall blocking `text/event-stream`, or in Low Data / Battery Saver mode. | Verify internet connectivity and disable Battery Saver for the browser/app. Standard API actions still work normally while in `Sync` mode. |
 | **Image upload fails with "Image exceeds 2MB limit"** | Android / iOS | High-resolution camera photo exceeds the 2MB inline payload cap. | Choose a compressed/cropped image (JPEG, PNG, WebP, or GIF under 2MB) or paste a hosted HTTPS image URL. |
 | **"Cross-origin request blocked by CSRF protection"** (`403 ACCESS_DENIED`) | Web / API | Request `Origin` header does not match configured `CORS_ORIGIN`. | Access the app via the official domain configured in `CORS_ORIGIN` rather than an unapproved proxy or IP address. |
-| **Bulk slot generation reports skipped slots** | All | Requested time windows overlap existing open/booked slots for that professional on the same date. | This is expected safety behavior (`filterNonOverlappingSlots`). Only non-overlapping slots are created. |
+| **"Cannot add: some slots overlap existing availability."** (`409 CONFLICT`) | All | One or more requested times overlap open/booked slots for that person on the same date. | Expected safety behaviour — the whole batch is refused so no duplicates are created. Remove or shorten the clashing range and add again. |
+| **"Not free for the full length of this service at that time."** (`409 CONFLICT`) | All | The chosen start time does not have enough consecutive free time for the service length (plus the business buffer). | Pick another start time; the time list only shows starts where the whole service fits. |
+| **"Not enough seats remain for your party at this time."** (`409 CONFLICT`) | All | Restaurant seats for that time (across the full reservation length) are below the party size. | Choose another time or a smaller party; seat counts update live. |
 
 ---
 

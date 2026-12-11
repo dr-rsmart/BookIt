@@ -21,6 +21,17 @@ export interface WorkingHoursDay {
   closed: boolean;
 }
 
+export interface ProviderResource {
+  id: string;
+  label: string;
+}
+
+export interface ProviderAddon {
+  id: string;
+  label: string;
+  price: number;
+}
+
 export interface ProviderRecord {
   id: string;
   name: string;
@@ -51,8 +62,70 @@ export interface ProviderRecord {
   reminder_minutes_before: number;
   booking_policy: string;
   cancellation_policy: string;
+  resources_enabled: boolean;
+  resources: ProviderResource[];
+  addons: ProviderAddon[];
+  seating_areas: string[];
+  booking_buffer_minutes: number;
+  reservation_duration_minutes: number;
+  menu_pdf_url: string;
+  daily_vehicle_limit: number;
+  drop_off_window_start: string;
+  drop_off_window_end: string;
+  terminology: Record<string, string>;
+  intake_options: Record<string, string[]>;
   created_date: string;
   updated_date: string;
+}
+
+/** Labels an owner may rename (customer-facing wording). */
+export const TERMINOLOGY_KEYS = [
+  'teamSingular',
+  'teamPlural',
+  'serviceSingular',
+  'servicePlural',
+  'resourceSingular',
+  'resourcePlural',
+  'customerSingular',
+  'customerPlural',
+  'bookingSingular',
+  'bookingPlural',
+  'bookCtaLabel',
+] as const;
+
+/** Booking questions whose choices an owner may set (empty list = question hidden). */
+export const INTAKE_OPTION_KEYS = [
+  'sport_type',
+  'subject',
+  'academic_level',
+  'trade_category',
+  'practice_area',
+  'event_type',
+  'service_style',
+  'room_layout',
+  'hire_duration',
+] as const;
+
+export function sanitizeTerminology(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const key of TERMINOLOGY_KEYS) {
+    const v = String((raw as Record<string, unknown>)[key] ?? '').trim().slice(0, 60);
+    if (v) out[key] = v;
+  }
+  return out;
+}
+
+export function sanitizeIntakeOptions(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const key of INTAKE_OPTION_KEYS) {
+    const v = (raw as Record<string, unknown>)[key];
+    if (Array.isArray(v)) {
+      out[key] = [...new Set(v.map((x) => String(x).trim().slice(0, 80)).filter(Boolean))].slice(0, 30);
+    }
+  }
+  return out;
 }
 
 const LEGACY_TO_TEMPLATE_MAP: Record<string, string> = {
@@ -128,6 +201,8 @@ export interface ServiceRecord {
   price: number | null;
   price_note: string;
   professional_ids: string[];
+  kind: 'private' | 'group' | string;
+  capacity: number;
   active: boolean;
   created_date: string;
   updated_date: string;
@@ -158,6 +233,8 @@ export interface SlotRecord {
   start_time: string;
   end_time: string;
   cutoff_minutes: number;
+  capacity: number;
+  seats_booked: number;
   status: 'open' | 'booked' | 'blocked';
   booking_id: string | null;
   created_date: string;
@@ -200,6 +277,30 @@ export const DEFAULT_WORKING_HOURS: WorkingHoursDay[] = [
   { day: 'Sunday', open: '09:00', close: '17:00', closed: true },
 ];
 
+/** Uploaded restaurant menus are stored as base64 PDF data URIs. */
+export const MENU_PDF_DATA_URI = /^data:application\/pdf(?:;[^,]*)?;base64,([a-z0-9+/=\s]+)$/i;
+
+/** Public address of a business's menu PDF (relative to the API origin). */
+export function menuPdfPath(providerId: string): string {
+  return `/api/providers/${encodeURIComponent(providerId)}/menu.pdf`;
+}
+
+export function isServedMenuPath(value: string, providerId: string): boolean {
+  return value.endsWith(menuPdfPath(providerId));
+}
+
+/**
+ * Never ship the raw PDF in provider JSON: uploaded menus become the served PDF
+ * address; https links pass through; anything else is dropped.
+ */
+function publicMenuUrl(providerId: string, stored: string | null | undefined): string {
+  const v = String(stored || '').trim();
+  if (!v) return '';
+  if (MENU_PDF_DATA_URI.test(v) || isServedMenuPath(v, providerId)) return menuPdfPath(providerId);
+  if (/^https:\/\/\S+$/i.test(v)) return v;
+  return '';
+}
+
 export function serializeProvider(
   p: Omit<
     Provider,
@@ -210,7 +311,21 @@ export function serializeProvider(
     | 'reminderMinutesBefore'
     | 'bookingPolicy'
     | 'cancellationPolicy'
+    | 'resourcesEnabled'
+    | 'resources'
+    | 'addons'
+    | 'seatingAreas'
+    | 'bookingBufferMinutes'
+    | 'reservationDurationMinutes'
+    | 'menuPdfUrl'
+    | 'dailyVehicleLimit'
+    | 'dropOffWindowStart'
+    | 'dropOffWindowEnd'
+    | 'terminology'
+    | 'intakeOptions'
   > & {
+    terminology?: unknown;
+    intakeOptions?: unknown;
     templateId?: string | null;
     slotCutoffMinutes?: number | null;
     requireBookingApproval?: boolean | null;
@@ -218,6 +333,16 @@ export function serializeProvider(
     reminderMinutesBefore?: number | null;
     bookingPolicy?: string | null;
     cancellationPolicy?: string | null;
+    resourcesEnabled?: boolean | null;
+    resources?: unknown;
+    addons?: unknown;
+    seatingAreas?: unknown;
+    bookingBufferMinutes?: number | null;
+    reservationDurationMinutes?: number | null;
+    menuPdfUrl?: string | null;
+    dailyVehicleLimit?: number | null;
+    dropOffWindowStart?: string | null;
+    dropOffWindowEnd?: string | null;
   },
 ): ProviderRecord {
   const rawHours = Array.isArray(p.workingHours)
@@ -259,12 +384,26 @@ export function serializeProvider(
         : 1440,
     booking_policy: p.bookingPolicy || '',
     cancellation_policy: p.cancellationPolicy || '',
+    resources_enabled: Boolean(p.resourcesEnabled),
+    resources: Array.isArray(p.resources) ? (p.resources as unknown as ProviderResource[]) : [],
+    addons: Array.isArray(p.addons) ? (p.addons as unknown as ProviderAddon[]) : [],
+    seating_areas: Array.isArray(p.seatingAreas) ? (p.seatingAreas as unknown as string[]) : [],
+    booking_buffer_minutes: Math.max(0, Math.round(Number(p.bookingBufferMinutes ?? 0) || 0)),
+    reservation_duration_minutes: Math.max(15, Math.round(Number(p.reservationDurationMinutes ?? 60) || 60)),
+    menu_pdf_url: publicMenuUrl(p.id, p.menuPdfUrl),
+    daily_vehicle_limit: Math.max(0, Math.round(Number(p.dailyVehicleLimit ?? 0) || 0)),
+    drop_off_window_start: p.dropOffWindowStart || '09:00',
+    drop_off_window_end: p.dropOffWindowEnd || '11:00',
+    terminology: sanitizeTerminology(p.terminology),
+    intake_options: sanitizeIntakeOptions(p.intakeOptions),
     created_date: p.createdAt.toISOString(),
     updated_date: p.updatedAt.toISOString(),
   };
 }
 
-export function serializeService(s: Service): ServiceRecord {
+export function serializeService(
+  s: Omit<Service, 'kind' | 'capacity'> & { kind?: string | null; capacity?: number | null },
+): ServiceRecord {
   return {
     id: s.id,
     provider_id: s.providerId,
@@ -274,6 +413,8 @@ export function serializeService(s: Service): ServiceRecord {
     price: s.price != null ? Number(s.price) : null,
     price_note: s.priceNote || '',
     professional_ids: s.professionalIds || [],
+    kind: s.kind === 'group' ? 'group' : 'private',
+    capacity: Math.max(1, Math.round(Number(s.capacity ?? 1) || 1)),
     active: s.active,
     created_date: s.createdAt.toISOString(),
     updated_date: s.updatedAt.toISOString(),
@@ -302,7 +443,11 @@ export function serializeProfessional(
 }
 
 export function serializeSlot(
-  s: Omit<Slot, 'cutoffMinutes'> & { cutoffMinutes?: number | null },
+  s: Omit<Slot, 'cutoffMinutes' | 'capacity' | 'seatsBooked'> & {
+    cutoffMinutes?: number | null;
+    capacity?: number | null;
+    seatsBooked?: number | null;
+  },
 ): SlotRecord {
   return {
     id: s.id,
@@ -316,6 +461,8 @@ export function serializeSlot(
       typeof s.cutoffMinutes === 'number' && !Number.isNaN(s.cutoffMinutes)
         ? Math.max(0, s.cutoffMinutes)
         : 15,
+    capacity: Math.max(1, Math.round(Number(s.capacity ?? 1) || 1)),
+    seats_booked: Math.max(0, Math.round(Number(s.seatsBooked ?? 0) || 0)),
     status: s.status,
     booking_id: s.bookingId ?? null,
     created_date: s.createdAt.toISOString(),

@@ -44,7 +44,11 @@ async function createBookableFixture(pid: string): Promise<{ slot: any; service:
   ]);
   const services = ((await servicesRes.json()) as any).items as any[];
   const pros = ((await prosRes.json()) as any).items as any[];
-  const service = services.find((s) => s.price != null) || services[0];
+  // The 30-minute fixture slot must cover the whole service length.
+  const service =
+    services.find((s) => s.price != null && s.duration_minutes <= 30) ||
+    services.find((s) => s.duration_minutes <= 30) ||
+    services[0];
   const pro = pros[0];
   expect(service).toBeTruthy();
   expect(pro).toBeTruthy();
@@ -145,6 +149,12 @@ describe('Sprint 1 — booking integrity & availability', () => {
     const { slot, service } = await createBookableFixture(providerId);
     const key = `sprint1-${Date.now()}-replay`;
 
+    // Owner-defined extras: the business's own add-on catalog is authoritative.
+    await prisma.provider.update({
+      where: { id: providerId },
+      data: { addons: [{ id: 'test-addon', label: 'Test add-on', price: 50 }] },
+    });
+
     const payload = {
       provider_id: providerId,
       provider_name: 'Sandton Medical & Family Clinic',
@@ -157,7 +167,7 @@ describe('Sprint 1 — booking integrity & availability', () => {
       start_time: slot.startTime,
       end_time: slot.endTime,
       price: 1, // tampered client price — must be ignored
-      metadata: { addons: [{ id: 'test-addon', label: 'Test add-on', price: 50 }] },
+      metadata: { addons: [{ id: 'test-addon', label: 'Test add-on', price: 999 }] },
     };
     const headers = {
       'Content-Type': 'application/json',
@@ -172,7 +182,7 @@ describe('Sprint 1 — booking integrity & availability', () => {
     });
     expect(first.status).toBe(201);
     const created = (await first.json()) as any;
-    // Price authority: service base + re-summed add-on, NOT the client's R1.
+    // Price authority: service base + owner-catalog add-on, NOT client amounts.
     expect(created.price).toBeCloseTo(Number(service.price) + 50, 2);
     // Slot authority: date/time come from the claimed slot.
     expect(created.date).toBe(slot.date);

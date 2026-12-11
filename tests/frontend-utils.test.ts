@@ -9,6 +9,8 @@ import {
   CATEGORY_TEMPLATES,
   getCategoryMeta,
   resolveCategoryTemplate,
+  resolveBusinessTemplate,
+  applyBusinessTerminology,
   formatBookingMetadataBadges,
   getBookingOperationalStage,
   defaultWorkingHours,
@@ -134,6 +136,34 @@ describe('BookIt! Frontend Utilities & Formatters', () => {
     expect(
       isSlotExpiredByCutoff('2026-11-21', '09:30', 15, new Date(2026, 10, 20, 18, 0, 0)),
     ).toBe(false);
+  });
+
+  it('hides template place wording unless the business turns places on, and applies its own labels', () => {
+    const salon = resolveCategoryTemplate('Hair, Beauty & Wellness');
+    expect(salon.featureChips.some((c) => /chair/i.test(c))).toBe(true);
+
+    const barber = applyBusinessTerminology(salon, {
+      terminology: { teamSingular: 'Barber', teamPlural: 'Barbers' },
+      resources_enabled: false,
+      resources: [],
+    });
+    expect(barber.terminology.teamSingular).toBe('Barber');
+    expect(barber.featureChips.some((c) => /chair/i.test(c))).toBe(false);
+    expect(barber.terminologyPills.join(' ')).not.toMatch(/chair/i);
+    expect(barber.kpiCards.every((k) => !/chair|suite/i.test(k.hint))).toBe(true);
+
+    const withPlaces = applyBusinessTerminology(salon, {
+      resources_enabled: true,
+      resources: [{ label: 'Station A' }],
+    });
+    expect(withPlaces.featureChips.some((c) => /chair/i.test(c))).toBe(true);
+
+    const clinic = resolveBusinessTemplate({ category: 'Doctor' });
+    expect(clinic.featureChips.some((c) => /room/i.test(c))).toBe(false);
+
+    // Sports venues keep court wording — courts are what customers book.
+    const venue = resolveBusinessTemplate({ category: 'Sport Facilities' });
+    expect(venue.terminologyPills).toContain('Court');
   });
 
   it('formats booking status labels and badge styles including no_show', () => {

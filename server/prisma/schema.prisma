@@ -106,6 +106,20 @@ model Provider {
   reminderMinutesBefore  Int            @default(1440)
   bookingPolicy          String?        @default("")
   cancellationPolicy     String?        @default("")
+  resourcesEnabled       Boolean        @default(false)
+  resources              Json           @default("[]")
+  addons                 Json           @default("[]")
+  seatingAreas           Json           @default("[]")
+  bookingBufferMinutes   Int            @default(0)
+  reservationDurationMinutes Int        @default(60)
+  menuPdfUrl             String?        @default("")
+  dailyVehicleLimit      Int            @default(0)
+  dropOffWindowStart     String?        @default("09:00")
+  dropOffWindowEnd       String?        @default("11:00")
+  /// Owner-chosen customer-facing labels (e.g. { "teamSingular": "Barber" }).
+  terminology            Json           @default("{}")
+  /// Owner-defined choice lists for booking questions (e.g. { "sport_type": ["Padel"] }).
+  intakeOptions          Json           @default("{}")
   createdAt              DateTime       @default(now())
   updatedAt              DateTime       @updatedAt
 
@@ -117,6 +131,7 @@ model Provider {
   bookings      Booking[]
   auditLogs     AuditLog[]
   reviews       Review[]
+  venueEvents   VenueEvent[]
 
   @@index([status, isActive])
   @@index([category, status])
@@ -139,6 +154,8 @@ model Service {
   priceNote       String?  @default("")
   professionalIds String[] @default([])
   active          Boolean  @default(true)
+  kind            String   @default("private") // private | group
+  capacity        Int      @default(1)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -185,6 +202,8 @@ model Slot {
   startTime      String // "HH:mm"
   endTime        String // "HH:mm"
   cutoffMinutes  Int        @default(15)
+  capacity       Int        @default(1)
+  seatsBooked    Int        @default(0)
   status         SlotStatus @default(open)
   bookingId      String?
   createdAt      DateTime   @default(now())
@@ -322,7 +341,7 @@ model Review {
   comment      String?   @default("")
   reply        String?   @default("")
   repliedAt    DateTime?
-  status       String    @default("published")
+  status       String    @default("pending")
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -470,4 +489,42 @@ model SlotWaitlist {
 
   @@index([providerId, notifiedAt])
   @@index([email])
+}
+
+// Category requirements: venue events & open play (Sport Facilities).
+model VenueEvent {
+  id          String   @id @default(cuid())
+  providerId  String
+  name        String
+  date        String
+  startTime   String
+  endTime     String
+  courtIds    String[] @default([])
+  courtLabels String[] @default([])
+  capacity    Int      @default(20)
+  price       Decimal? @db.Decimal(10, 2)
+  notes       String?  @default("")
+  status      String   @default("published") // published | cancelled
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  provider Provider      @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  signups  EventSignup[]
+
+  @@index([providerId, date])
+}
+
+model EventSignup {
+  id           String   @id @default(cuid())
+  eventId      String
+  userId       String?
+  customerName String
+  email        String
+  bookingId    String?
+  createdAt    DateTime @default(now())
+
+  event VenueEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, email])
+  @@index([eventId])
 }

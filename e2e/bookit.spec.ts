@@ -205,6 +205,61 @@ test.describe('BookIt! End-to-End Suite', () => {
     await checkNoHorizontalOverflow();
   });
 
+  test('8. Category requirements: court hire in 3 steps, no template chair wording, menu above reviews', async ({
+    page,
+  }) => {
+    // Sign in as a customer first (guest checkout needs an emailed code).
+    await page.goto('/login?returnTo=/');
+    await page.fill('#email', 'sipho@bookit.com');
+    await page.fill('#password', 'Password123');
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/auth/login') && r.status() === 200),
+      page.click('button[type="submit"]'),
+    ]);
+
+    // ── Sports venue: Court → Time → Details & confirm (3 steps, no service step) ──
+    await page.goto('/');
+    await page.locator('a[href^="/providers/"]', { hasText: 'Southside Padel & Sports Club' }).first().click();
+    await page.getByRole('button', { name: /Book a court slot/i }).first().click();
+    await page.waitForURL(/\/book/);
+    const steps = page.locator('ol li');
+    await expect(steps).toHaveCount(3);
+    await page.getByRole('button', { name: /Court 1/ }).first().click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    // Pick the first open court time within the next two weeks.
+    const timeButton = page.locator('button', { hasText: /\d{1,2}:\d{2} (AM|PM)/ }).first();
+    for (let day = 0; day < 14 && !(await timeButton.isVisible().catch(() => false)); day += 1) {
+      await page.locator('.snap-x button').nth(day + 1).click();
+      await page.waitForTimeout(400);
+    }
+    await timeButton.click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    const confirm = page.getByRole('button', { name: /Confirm booking/i });
+    await expect(confirm).toBeVisible();
+    const [bookingRes] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/api/bookings') && r.request().method() === 'POST'),
+      confirm.click(),
+    ]);
+    expect(bookingRes.status()).toBe(201);
+    await expect(page.locator('h1')).toContainText(/booked in|request sent/i);
+
+    // ── Salon: places are off by default, so no template "chair" wording anywhere ──
+    await page.goto('/');
+    await page.locator('a[href^="/providers/"]', { hasText: 'Atelier Hair & Beauty Studio' }).first().click();
+    await expect(page.locator('h1')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText(/salon chair|stylist chairs/i);
+
+    // ── Restaurant: "View menu" appears above the reviews section (seeded menu link) ──
+    await page.goto('/');
+    await page.locator('a[href^="/providers/"]', { hasText: 'Olive & Ember Courtyard Bistro' }).first().click();
+    await expect(page.locator('h1')).toBeVisible();
+    const viewMenu = page.getByRole('link', { name: /View menu/i }).first();
+    await expect(viewMenu).toBeVisible();
+    const menuBox = await viewMenu.boundingBox();
+    const reviewsBox = await page.getByRole('heading', { name: /Customer reviews/i }).boundingBox();
+    expect(menuBox && reviewsBox && menuBox.y < reviewsBox.y).toBeTruthy();
+  });
+
   test('7. App Store & Google Play Compliance UI: verifies Privacy, Terms, Medical Disclaimer, UGC Report, and Account Deletion UI', async ({
     page,
   }) => {

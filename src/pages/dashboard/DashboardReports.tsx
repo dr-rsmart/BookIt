@@ -198,6 +198,88 @@ export default function DashboardReports() {
               </div>
             </div>
 
+            {report.capacity &&
+              (report.capacity.guests > 0 ||
+                report.capacity.participants > 0 ||
+                report.capacity.vehicles > 0 ||
+                report.capacity.seatsOffered > 0 ||
+                report.capacity.events.length > 0) && (
+              <div className="rounded-3xl border border-border bg-card p-5 sm:p-6">
+                <h2 className="font-display text-lg text-foreground">People & capacity filled</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Booking counts stay separate from seats and places filled.
+                </p>
+                <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {report.capacity.guests > 0 && (
+                    <div className="rounded-2xl border border-border p-4">
+                      <p className="text-xs text-muted-foreground">Restaurant guests</p>
+                      <p className="mt-1 font-display text-2xl text-foreground">
+                        {report.capacity.guests}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        a table of four = 1 reservation, 4 guests
+                      </p>
+                    </div>
+                  )}
+                  {report.capacity.participants > 0 && (
+                    <div className="rounded-2xl border border-border p-4">
+                      <p className="text-xs text-muted-foreground">Class / event participants</p>
+                      <p className="mt-1 font-display text-2xl text-foreground">
+                        {report.capacity.participants}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        places filled across classes & events
+                      </p>
+                    </div>
+                  )}
+                  {report.capacity.vehicles > 0 && (
+                    <div className="rounded-2xl border border-border p-4">
+                      <p className="text-xs text-muted-foreground">Workshop vehicles</p>
+                      <p className="mt-1 font-display text-2xl text-foreground">
+                        {report.capacity.vehicles}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">vehicles booked in range</p>
+                    </div>
+                  )}
+                </div>
+                {report.capacity.seatsOffered > 0 && (
+                  <div className="mt-3 rounded-2xl border border-border p-4">
+                    <p className="text-xs text-muted-foreground">Seats / places across opened times</p>
+                    <p className="mt-1 text-sm text-foreground">
+                      <span className="font-display text-xl">{report.capacity.seatsFilled}</span> filled ·{' '}
+                      <span className="font-display text-xl">{report.capacity.seatsRemaining}</span> remaining of{' '}
+                      {report.capacity.seatsOffered}
+                    </p>
+                  </div>
+                )}
+                {report.capacity.events.length > 0 && (
+                  <div className="mt-3 space-y-1.5">
+                    <p className="text-xs font-medium text-foreground">Events & open play</p>
+                    {report.capacity.events.map((ev) => (
+                      <p key={ev.id} className="text-xs text-muted-foreground">
+                        {formatDateHuman(ev.date)} · {ev.name}: 1 event, {ev.filled} of {ev.capacity} places
+                        filled ({ev.remaining} left)
+                      </p>
+                    ))}
+                  </div>
+                )}
+                {report.capacity.vehiclesByDay.length > 0 && (
+                  <p className="mt-3 text-xs text-muted-foreground">
+                    {report.capacity.vehiclesByDay
+                      .map(
+                        (d) =>
+                          formatDateHuman(d.date) +
+                          ': ' +
+                          d.count +
+                          ' booked' +
+                          (d.remaining != null ? ', ' + d.remaining + ' available' : ''),
+                      )
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="rounded-3xl border border-border bg-card p-5 sm:p-6">
               <h2 className="font-display text-lg text-foreground">
                 Busy periods (bookings by hour of day)

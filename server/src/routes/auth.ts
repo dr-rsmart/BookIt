@@ -54,6 +54,7 @@ import {
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS, getAuthToken } from '../authSession.js';
 import { disconnectUserClients, broadcastEvent } from '../sse.js';
 import { businessNow } from '../timezone.js';
+import { releaseBookingHold } from '../availability.js';
 import {
   badRequest,
   unauthorized,
@@ -862,11 +863,9 @@ router.delete(
           ? await tx.slot.findMany({ where: { id: { in: slotIdsToRelease } } })
           : [];
 
-        if (slotIdsToRelease.length > 0) {
-          await tx.slot.updateMany({
-            where: { id: { in: slotIdsToRelease } },
-            data: { status: 'open', bookingId: null },
-          });
+        // Releases pooled seats/places and every covered slot of each active booking.
+        for (const active of activeCustomerBookings) {
+          await releaseBookingHold(tx, active);
         }
 
         // Cancel active customer bookings and scrub PII across all historical bookings

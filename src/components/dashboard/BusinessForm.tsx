@@ -19,11 +19,46 @@ import {
 } from '../ui';
 import {
   CATEGORY_TEMPLATES,
+  EDITABLE_TERMINOLOGY_KEYS,
   resolveCategoryTemplate,
+  applyBusinessTerminology,
   defaultWorkingHours,
 } from '../../lib/utils';
 import { CategoryTemplatePickerModal } from './CategoryTemplatePicker';
-import type { ProviderRecord, WorkingHoursDay } from '../../../contracts';
+import { uploadsApi, apiAssetUrl } from '../../services/api';
+import { toast } from 'sonner';
+import type {
+  ProviderRecord,
+  WorkingHoursDay,
+  BookingAddonSelection,
+  ProviderResource,
+} from '../../../contracts';
+
+/** Booking questions whose choices each category's owner can set. */
+const INTAKE_QUESTIONS_BY_TEMPLATE: Record<
+  string,
+  Array<{ key: string; label: string; placeholder: string }>
+> = {
+  'Sport Facilities': [{ key: 'sport_type', label: 'Sports you offer', placeholder: 'e.g. Padel, Tennis' }],
+  Tuition: [
+    { key: 'subject', label: 'Subjects', placeholder: 'e.g. Mathematics, Physical Sciences' },
+    { key: 'academic_level', label: 'Levels', placeholder: 'e.g. Grade 10–12, University' },
+  ],
+  'Home & Trade Services': [
+    { key: 'trade_category', label: 'Service types', placeholder: 'e.g. Plumbing, Geyser repair' },
+  ],
+  'Professional Consultations': [
+    { key: 'practice_area', label: 'Practice areas', placeholder: 'e.g. Tax, Estate planning' },
+  ],
+  'Catering & Events': [
+    { key: 'event_type', label: 'Event types', placeholder: 'e.g. Wedding, Corporate lunch' },
+    { key: 'service_style', label: 'Service styles', placeholder: 'e.g. Buffet, Plated' },
+  ],
+  'Venues & Spaces': [
+    { key: 'hire_duration', label: 'Hire options', placeholder: 'e.g. Half-day, Full-day' },
+    { key: 'room_layout', label: 'Seating layouts', placeholder: 'e.g. Boardroom, Theatre' },
+  ],
+};
 
 const DEFAULT_VALUES = {
   name: '',
@@ -90,12 +125,45 @@ export default function BusinessForm({
   const [cancellationPolicy, setCancellationPolicy] = useState<string>(
     initial?.cancellation_policy ?? '',
   );
+  // Category-requirement settings: optional places, owner-defined extras, buffers,
+  // restaurant reservation rules and automotive daily drop-off limits.
+  const [resourcesEnabled, setResourcesEnabled] = useState(Boolean(initial?.resources_enabled));
+  const [resources, setResources] = useState<ProviderResource[]>(initial?.resources ?? []);
+  const [resourceLabel, setResourceLabel] = useState('');
+  const [addons, setAddons] = useState<BookingAddonSelection[]>(initial?.addons ?? []);
+  const [addonLabel, setAddonLabel] = useState('');
+  const [addonPrice, setAddonPrice] = useState('');
+  const [bufferMinutes, setBufferMinutes] = useState(String(initial?.booking_buffer_minutes ?? 0));
+  const [reservationDuration, setReservationDuration] = useState(
+    String(initial?.reservation_duration_minutes ?? 60),
+  );
+  const [seatingAreas, setSeatingAreas] = useState<string[]>(initial?.seating_areas ?? []);
+  const [areaLabel, setAreaLabel] = useState('');
+  const [menuPdfUrl, setMenuPdfUrl] = useState(initial?.menu_pdf_url ?? '');
+  const [dailyVehicleLimit, setDailyVehicleLimit] = useState(String(initial?.daily_vehicle_limit ?? 0));
+  const [dropOffStart, setDropOffStart] = useState(initial?.drop_off_window_start ?? '09:00');
+  const [dropOffEnd, setDropOffEnd] = useState(initial?.drop_off_window_end ?? '11:00');
+  // Owner-chosen labels and booking-question choices (customers see these, not template wording).
+  const [terminology, setTerminology] = useState<Record<string, string>>(initial?.terminology ?? {});
+  const [intakeOptions, setIntakeOptions] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      Object.entries(initial?.intake_options ?? {}).map(([k, v]) => [
+        k,
+        (v ?? []).length === 0 ? 'none' : (v ?? []).join(', '),
+      ]),
+    ),
+  );
   const [saving, setSaving] = useState(false);
 
   const setField = (key: keyof typeof DEFAULT_VALUES, value: string) =>
     setFields((prev) => ({ ...prev, [key]: value }));
 
-  const activeTemplate = resolveCategoryTemplate(fields.category, fields.template_id);
+  const baseTemplate = resolveCategoryTemplate(fields.category, fields.template_id);
+  const activeTemplate = applyBusinessTerminology(baseTemplate, {
+    terminology,
+    resources_enabled: resourcesEnabled,
+    resources,
+  });
   const TemplateIcon = activeTemplate.Icon;
 
   const handleSubmit = async (e: FormEvent) => {
@@ -110,6 +178,30 @@ export default function BusinessForm({
         reminder_minutes_before: Number(reminderMinutesBefore) || 1440,
         booking_policy: bookingPolicy,
         cancellation_policy: cancellationPolicy,
+        resources_enabled: resourcesEnabled,
+        resources: resources.filter((r) => r.label.trim()),
+        addons: addons.filter((a) => a.label.trim()),
+        seating_areas: seatingAreas.map((a) => a.trim()).filter(Boolean),
+        booking_buffer_minutes: Number(bufferMinutes) || 0,
+        reservation_duration_minutes: Number(reservationDuration) || 60,
+        menu_pdf_url: menuPdfUrl,
+        daily_vehicle_limit: Number(dailyVehicleLimit) || 0,
+        drop_off_window_start: dropOffStart,
+        drop_off_window_end: dropOffEnd,
+        terminology: Object.fromEntries(
+          Object.entries(terminology).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v),
+        ),
+        // Blank = keep the template suggestions; "none" = hide the question; else the owner's list.
+        intake_options: Object.fromEntries(
+          Object.entries(intakeOptions)
+            .filter(([, v]) => v.trim() !== '')
+            .map(([k, v]) => [
+              k,
+              v.trim().toLowerCase() === 'none'
+                ? []
+                : v.split(',').map((x) => x.trim()).filter(Boolean),
+            ]),
+        ),
       };
       if (!allowCategorySelect && initial?.id) {
         delete payload.category;
@@ -412,6 +504,237 @@ export default function BusinessForm({
             className="mt-2"
           />
         </div>
+      </section>
+
+      <section className="space-y-4 rounded-3xl border border-border bg-card p-5 sm:p-6">
+        <h2 className="font-display text-lg text-foreground">Places, extras & booking rules</h2>
+
+        <div className="flex items-center justify-between gap-4 rounded-2xl border border-border p-4">
+          <div>
+            <p className="text-sm font-medium text-foreground">
+              Manage {activeTemplate.terminology.resourcePlural.toLowerCase()}
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Optional. Add, rename or remove your own places — nothing is created for you.
+            </p>
+          </div>
+          <Switch checked={resourcesEnabled} onCheckedChange={setResourcesEnabled} />
+        </div>
+
+        {resourcesEnabled && (
+          <div className="space-y-2 rounded-2xl border border-border p-4">
+            <Label>Your {activeTemplate.terminology.resourcePlural.toLowerCase()}</Label>
+            {resources.map((res, idx) => (
+              <div key={res.id} className="flex items-center gap-2">
+                <Input
+                  value={res.label}
+                  onChange={(e) =>
+                    setResources((prev) => prev.map((r, i) => (i === idx ? { ...r, label: e.target.value } : r)))
+                  }
+                />
+                <Button type="button" variant="ghost" size="sm" onClick={() => setResources((prev) => prev.filter((_, i) => i !== idx))}>
+                  Remove
+                </Button>
+              </div>
+            ))}
+            <div className="flex items-center gap-2">
+              <Input
+                value={resourceLabel}
+                placeholder={'e.g. ' + activeTemplate.terminology.resourceSingular + ' name'}
+                onChange={(e) => setResourceLabel(e.target.value)}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const label = resourceLabel.trim();
+                  if (!label) return;
+                  setResources((prev) => [...prev, { id: 'res-' + Date.now() + '-' + prev.length, label }]);
+                  setResourceLabel('');
+                }}
+              >
+                Add
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-2 rounded-2xl border border-border p-4">
+          <Label>Paid extras (optional)</Label>
+          <p className="text-xs text-muted-foreground">
+            Customers only see an extras question when you list extras here. You set the name and price.
+          </p>
+          {addons.map((a, idx) => (
+            <div key={a.id} className="flex items-center gap-2">
+              <Input value={a.label} onChange={(e) => setAddons((prev) => prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))} />
+              <Input type="number" min="0" className="w-28" value={a.price} onChange={(e) => setAddons((prev) => prev.map((x, i) => (i === idx ? { ...x, price: Number(e.target.value) || 0 } : x)))} />
+              <Button type="button" variant="ghost" size="sm" onClick={() => setAddons((prev) => prev.filter((_, i) => i !== idx))}>Remove</Button>
+            </div>
+          ))}
+          <div className="flex items-center gap-2">
+            <Input value={addonLabel} placeholder="Extra name" onChange={(e) => setAddonLabel(e.target.value)} />
+            <Input type="number" min="0" className="w-28" placeholder="ZAR" value={addonPrice} onChange={(e) => setAddonPrice(e.target.value)} />
+            <Button type="button" variant="outline" onClick={() => {
+              const label = addonLabel.trim();
+              if (!label) return;
+              setAddons((prev) => [...prev, { id: 'addon-' + Date.now() + '-' + prev.length, label, price: Math.max(0, Number(addonPrice) || 0) }]);
+              setAddonLabel(''); setAddonPrice('');
+            }}>Add</Button>
+          </div>
+        </div>
+
+        <div>
+          <Label htmlFor="booking-buffer">Buffer after each booking (minutes)</Label>
+          <Select id="booking-buffer" value={bufferMinutes} onChange={(e) => setBufferMinutes(e.target.value)} className="mt-2">
+            <option value="0">No buffer</option>
+            <option value="5">5 minutes</option>
+            <option value="10">10 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="45">45 minutes</option>
+            <option value="60">60 minutes</option>
+          </Select>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Blocked time after each appointment for staff, customer and manual bookings. The appointment still shows its real end time.
+          </p>
+        </div>
+
+        {activeTemplate.id === 'Restaurants & Cafes' && (
+          <>
+            <div>
+              <Label htmlFor="res-duration">Reservation length (minutes)</Label>
+              <Input id="res-duration" type="number" min="15" step="15" value={reservationDuration} onChange={(e) => setReservationDuration(e.target.value)} className="mt-2" />
+            </div>
+            <div className="space-y-2 rounded-2xl border border-border p-4">
+              <Label>Preferred seating areas (optional)</Label>
+              <p className="text-xs text-muted-foreground">Shown to customers as a preference only — requests are not guaranteed.</p>
+              {seatingAreas.map((area, idx) => (
+                <div key={area + idx} className="flex items-center gap-2">
+                  <Input value={area} onChange={(e) => setSeatingAreas((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)))} />
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setSeatingAreas((prev) => prev.filter((_, i) => i !== idx))}>Remove</Button>
+                </div>
+              ))}
+              <div className="flex items-center gap-2">
+                <Input value={areaLabel} placeholder="e.g. Courtyard" onChange={(e) => setAreaLabel(e.target.value)} />
+                <Button type="button" variant="outline" onClick={() => { const v = areaLabel.trim(); if (!v) return; setSeatingAreas((prev) => [...prev, v]); setAreaLabel(''); }}>Add</Button>
+              </div>
+            </div>
+            <div>
+              <Label htmlFor="menu-pdf-file">Upload menu PDF</Label>
+              <Input
+                id="menu-pdf-file"
+                type="file"
+                accept="application/pdf"
+                className="mt-2"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  if (f.type && f.type !== 'application/pdf') {
+                    toast.error('Please choose a PDF file.');
+                    return;
+                  }
+                  if (f.size > 7 * 1024 * 1024) {
+                    toast.error('The menu PDF must be smaller than 7 MB.');
+                    return;
+                  }
+                  try {
+                    const res = await uploadsApi.uploadFile(f);
+                    setMenuPdfUrl(res.file_url);
+                    toast.success('Menu PDF ready — save to publish it.');
+                  } catch (err: any) {
+                    toast.error(err?.message || 'Could not upload the PDF');
+                  }
+                }}
+              />
+              {menuPdfUrl && !/^https:\/\//i.test(menuPdfUrl) && (
+                <div className="mt-2 flex items-center gap-3 text-xs text-muted-foreground">
+                  <span>{menuPdfUrl.startsWith('data:') ? 'New PDF selected.' : 'Menu PDF uploaded.'}</span>
+                  {!menuPdfUrl.startsWith('data:') && (
+                    <a href={apiAssetUrl(menuPdfUrl)} target="_blank" rel="noreferrer" className="text-primary underline">
+                      View current menu
+                    </a>
+                  )}
+                  <button type="button" className="text-destructive underline" onClick={() => setMenuPdfUrl('')}>
+                    Remove
+                  </button>
+                </div>
+              )}
+              <Label htmlFor="menu-pdf" className="mt-3 block">…or link to a menu (https)</Label>
+              <Input
+                id="menu-pdf"
+                value={/^https:\/\//i.test(menuPdfUrl) ? menuPdfUrl : ''}
+                onChange={(e) => setMenuPdfUrl(e.target.value)}
+                placeholder="https://…/menu.pdf"
+                className="mt-2"
+              />
+              <p className="mt-1 text-xs text-muted-foreground">Shown as "View menu" on your public page above reviews.</p>
+            </div>
+          </>
+        )}
+
+        {activeTemplate.id === 'Automotive' && (
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div>
+              <Label htmlFor="vehicle-limit">Vehicles per day (0 = unlimited)</Label>
+              <Input id="vehicle-limit" type="number" min="0" value={dailyVehicleLimit} onChange={(e) => setDailyVehicleLimit(e.target.value)} className="mt-2" />
+            </div>
+            <div>
+              <Label htmlFor="dropoff-start">Drop-off from</Label>
+              <Input id="dropoff-start" type="time" value={dropOffStart} onChange={(e) => setDropOffStart(e.target.value)} className="mt-2" />
+            </div>
+            <div>
+              <Label htmlFor="dropoff-end">Drop-off until</Label>
+              <Input id="dropoff-end" type="time" value={dropOffEnd} onChange={(e) => setDropOffEnd(e.target.value)} className="mt-2" />
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-4 rounded-3xl border border-border bg-card p-5 sm:p-6">
+        <div>
+          <h2 className="font-display text-lg text-foreground">Your wording</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Optional. Rename what customers see — e.g. “Barber” instead of “
+            {baseTemplate.terminology.teamSingular}”. Leave blank to keep the suggestion.
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {EDITABLE_TERMINOLOGY_KEYS.map(({ key, label }) => (
+            <div key={key}>
+              <Label htmlFor={'term-' + key}>{label}</Label>
+              <Input
+                id={'term-' + key}
+                value={terminology[key] ?? ''}
+                placeholder={baseTemplate.terminology[key]}
+                onChange={(e) => setTerminology((prev) => ({ ...prev, [key]: e.target.value }))}
+                className="mt-1.5"
+              />
+            </div>
+          ))}
+        </div>
+
+        {(INTAKE_QUESTIONS_BY_TEMPLATE[activeTemplate.id] ?? []).length > 0 && (
+          <div className="space-y-3 border-t border-border/60 pt-4">
+            <div>
+              <p className="text-sm font-medium text-foreground">Booking question choices</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Comma-separated. Customers choose from your list; type “none” to hide a question.
+              </p>
+            </div>
+            {(INTAKE_QUESTIONS_BY_TEMPLATE[activeTemplate.id] ?? []).map(({ key, label, placeholder }) => (
+              <div key={key}>
+                <Label htmlFor={'intake-' + key}>{label}</Label>
+                <Input
+                  id={'intake-' + key}
+                  value={intakeOptions[key] ?? ''}
+                  placeholder={placeholder}
+                  onChange={(e) => setIntakeOptions((prev) => ({ ...prev, [key]: e.target.value }))}
+                  className="mt-1.5"
+                />
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="space-y-4 rounded-3xl border border-border bg-card p-5 sm:p-6">

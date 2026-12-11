@@ -37,6 +37,11 @@ export interface BookingAddonSelection {
   price: number;
 }
 
+export interface ProviderResource {
+  id: string;
+  label: string;
+}
+
 export interface BookingMetadata {
   template_id?: CategoryTemplateId | string;
   stage?: string;
@@ -54,14 +59,18 @@ export interface BookingMetadata {
   vehicle_make_model?: string;
   vehicle_year?: string;
   odometer_km?: string;
+  vehicle_vin?: string;
+  visit_reason?: string;
   transport_option?: 'Drop & collect' | 'Wait at workshop' | string;
   // Fitness & Classes
   spot_number?: number | string;
   pass_type?: 'Single drop-in' | 'Use class pack' | 'Intro offer' | string;
   // Sport Facilities
   sport_type?: string;
-  match_type?: 'Casual booking' | 'Open match — find players' | 'Coaching session' | string;
+  match_type?: 'Casual booking' | 'Open match — find players' | string;
   court_label?: string;
+  event_id?: string;
+  event_name?: string;
   // Tuition
   subject?: string;
   academic_level?: string;
@@ -72,6 +81,8 @@ export interface BookingMetadata {
   sitting?: 'Lunch' | 'Dinner' | 'Breakfast / Brunch' | string;
   seating_area?: string;
   occasion_tags?: string[];
+  celebration?: string;
+  allergies?: string;
   // Catering & Events
   event_type?: string;
   guest_count?: number;
@@ -190,6 +201,20 @@ export interface ProviderRecord {
   reminder_minutes_before?: number;
   booking_policy?: string;
   cancellation_policy?: string;
+  resources_enabled?: boolean;
+  resources?: ProviderResource[];
+  addons?: BookingAddonSelection[];
+  seating_areas?: string[];
+  booking_buffer_minutes?: number;
+  reservation_duration_minutes?: number;
+  menu_pdf_url?: string;
+  daily_vehicle_limit?: number;
+  drop_off_window_start?: string;
+  drop_off_window_end?: string;
+  /** Owner-chosen customer-facing labels, e.g. { teamSingular: 'Barber' }. */
+  terminology?: Record<string, string>;
+  /** Owner-defined choices for booking questions; an empty list hides the question. */
+  intake_options?: Record<string, string[]>;
   created_date: string;
   updated_date: string;
 }
@@ -203,6 +228,8 @@ export interface ServiceRecord {
   price: number | null;
   price_note: string;
   professional_ids: string[];
+  kind?: 'private' | 'group' | string;
+  capacity?: number;
   active: boolean;
   created_date: string;
   updated_date: string;
@@ -233,6 +260,8 @@ export interface SlotRecord {
   start_time: string;
   end_time: string;
   cutoff_minutes?: number;
+  capacity?: number;
+  seats_booked?: number;
   status: SlotStatus;
   booking_id: string | null;
   created_date: string;
@@ -290,7 +319,7 @@ export interface ReviewRecord {
   comment: string;
   reply: string;
   replied_at: string | null;
-  status: 'published' | 'hidden' | string;
+  status: 'pending' | 'published' | 'hidden' | 'declined' | string;
   created_date: string;
   updated_date: string;
 }
@@ -349,6 +378,23 @@ export interface BookingReport {
     noShowRate: number;
     cancellationRate: number;
   };
+  capacity: {
+    guests: number;
+    participants: number;
+    vehicles: number;
+    vehiclesByDay: Array<{ date: string; count: number; limit: number; remaining: number | null }>;
+    seatsOffered: number;
+    seatsFilled: number;
+    seatsRemaining: number;
+    events: Array<{
+      id: string;
+      name: string;
+      date: string;
+      capacity: number;
+      filled: number;
+      remaining: number;
+    }>;
+  };
   uniqueClients: number;
   repeatClientCount: number;
   byDay: Array<{
@@ -375,4 +421,33 @@ export interface MasterUserItem {
   blockedReason: string;
   bookingCount: number;
   createdAt: string;
+}
+
+export interface EventSignupRecord {
+  id: string;
+  event_id: string;
+  user_id: string | null;
+  customer_name: string;
+  email: string;
+  booking_id: string | null;
+  created_date: string;
+}
+
+export interface VenueEventRecord {
+  id: string;
+  provider_id: string;
+  name: string;
+  date: string;
+  start_time: string;
+  end_time: string;
+  court_ids: string[];
+  court_labels: string[];
+  capacity: number;
+  places_left: number;
+  price: number | null;
+  notes: string;
+  status: string;
+  signed_up?: boolean;
+  created_date: string;
+  updated_date: string;
 }
