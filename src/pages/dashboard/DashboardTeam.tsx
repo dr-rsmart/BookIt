@@ -17,6 +17,9 @@ import {
 import { useMyProvider } from '../../hooks/useMyProvider';
 import { useSSE } from '../../hooks/useSSE';
 import DashboardSubNav from '../../components/dashboard/DashboardSubNav';
+import OneTimePasswordDialog, {
+  type OneTimeCredential,
+} from '../../components/dashboard/OneTimePasswordDialog';
 import {
   Button,
   Input,
@@ -31,17 +34,24 @@ import {
 } from '../../components/ui';
 import { cn, resolveBusinessTemplate } from '../../lib/utils';
 
+/** Only employee/manager staff logins can be reset from Team (never admins/owners). */
+function isStaffRole(role: string | null | undefined): boolean {
+  return role === 'employee' || role === 'manager';
+}
+
 function ProfessionalModal({
   providerId,
   services,
   member,
   onSaved,
+  onCredential,
   trigger,
 }: {
   providerId: string;
   services: ServiceRecord[];
   member?: ProfessionalRecord;
   onSaved: () => void;
+  onCredential: (credential: OneTimeCredential) => void;
   trigger: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -89,7 +99,13 @@ function ProfessionalModal({
     setResetting(true);
     try {
       const res = await professionalsApi.resetPassword(member.id);
-      toast.success(res.message);
+      toast.success('New one-time password issued.');
+      setOpen(false);
+      onCredential({
+        name: member.name,
+        email: member.email || '',
+        password: res.temporary_password,
+      });
       onSaved();
     } catch (err: any) {
       toast.error(err.message || 'Password reset failed');
@@ -116,16 +132,32 @@ function ProfessionalModal({
               disabled={saving || !form.name.trim()}
               onClick={async () => {
                 setSaving(true);
-                const payload = { ...form, provider_id: providerId };
+                const { password, ...rest } = form;
+                const payload = {
+                  ...rest,
+                  provider_id: providerId,
+                  // Only send a password when the owner actually typed one.
+                  ...(password.trim() ? { password } : {}),
+                };
                 try {
-                  if (member?.id) {
-                    await professionalsApi.update(member.id, payload);
-                    toast.success('Professional updated.');
-                  } else {
-                    await professionalsApi.create(payload);
-                    toast.success('Professional added and staff login account created.');
-                  }
+                  const saved = member?.id
+                    ? await professionalsApi.update(member.id, payload)
+                    : await professionalsApi.create(payload);
+                  toast.success(
+                    member?.id
+                      ? 'Professional updated.'
+                      : form.email.trim()
+                        ? 'Professional added with a staff login.'
+                        : 'Professional added.',
+                  );
                   setOpen(false);
+                  if (saved.temporary_password) {
+                    onCredential({
+                      name: saved.name,
+                      email: saved.email || form.email,
+                      password: saved.temporary_password,
+                    });
+                  }
                   onSaved();
                 } catch (err: any) {
                   toast.error(err.message || 'Could not save professional');
@@ -177,8 +209,10 @@ function ProfessionalModal({
               className="mt-1.5"
             />
             <p className="mt-1 text-xs text-muted-foreground">
-              A staff login account is automatically created with default password{' '}
-              <strong className="text-foreground">Password123</strong>. The practitioner can sign in immediately at /login and change or keep their password.
+              A staff login is created for new emails. Leave the password blank and a secure{' '}
+              <strong className="text-foreground">one-time password</strong> is generated and shown
+              once; they must change it on first sign-in. Emails already used by another BookIt!
+              account can't be added.
             </p>
           </div>
 
@@ -195,20 +229,23 @@ function ProfessionalModal({
                 <option value="manager">Manager (Practice Manager)</option>
               </Select>
             </div>
-            <div>
-              <Label htmlFor="member-password">Password {member?.email ? '(leave blank to keep current)' : ''}</Label>
-              <Input
-                id="member-password"
-                type="text"
-                placeholder={member?.email ? '•••••••• (keep current)' : 'Default: Password123'}
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-                className="mt-1.5"
-              />
-            </div>
+            {!member?.has_login && (
+              <div>
+                <Label htmlFor="member-password">Initial password (optional)</Label>
+                <Input
+                  id="member-password"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Blank = generate one-time password"
+                  value={form.password}
+                  onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  className="mt-1.5"
+                />
+              </div>
+            )}
           </div>
 
-          {member?.id && member.email && (
+          {member?.id && member.email && member.has_login && isStaffRole(member.login_role) && (
             <div className="pt-2 border-t border-border/50">
               <Button
                 type="button"
@@ -219,7 +256,7 @@ function ProfessionalModal({
                 onClick={handleResetPasswordInModal}
               >
                 <KeyRound className="h-3.5 w-3.5 text-primary" />
-                {resetting ? 'Resetting…' : 'Reset Password to Password123'}
+                {resetting ? 'Issuing…' : 'Issue new one-time password'}
               </Button>
             </div>
           )}
@@ -281,6 +318,7 @@ export default function DashboardTeam() {
   const { provider, loading } = useMyProvider();
   const [team, setTeam] = useState<ProfessionalRecord[]>([]);
   const [services, setServices] = useState<ServiceRecord[]>([]);
+  const [credential, setCredential] = useState<OneTimeCredential | null>(null);
 
   const loadAll = useCallback(async (providerId: string) => {
     const [proRes, svcRes] = await Promise.all([
@@ -330,6 +368,7 @@ export default function DashboardTeam() {
             providerId={provider.id}
             services={services}
             onSaved={refresh}
+            onCredential={setCredential}
             trigger={
               <Button className="rounded-full">
                 <Plus className="mr-2 h-4 w-4" /> Add{' '}
@@ -412,21 +451,26 @@ export default function DashboardTeam() {
                     services={services}
                     member={member}
                     onSaved={refresh}
+                    onCredential={setCredential}
                     trigger={
                       <Button variant="ghost" size="icon" aria-label="Edit professional">
                         <Pencil className="h-4 w-4" />
                       </Button>
                     }
                   />
-                  {member.email && (
+                  {member.email && member.has_login && isStaffRole(member.login_role) && (
                     <ConfirmDialog
                       title={`Reset password for ${member.name}?`}
-                      description={`Their login password will be set to the default "Password123". On their next login they can keep it or choose a new password.`}
-                      confirmLabel="Reset password"
+                      description="A new one-time password will be generated and shown to you once. They will be signed out everywhere and must choose a new password at their next sign-in."
+                      confirmLabel="Issue new password"
                       onConfirm={async () => {
                         try {
                           const res = await professionalsApi.resetPassword(member.id);
-                          toast.success(res.message);
+                          setCredential({
+                            name: member.name,
+                            email: member.email || '',
+                            password: res.temporary_password,
+                          });
                           refresh();
                         } catch (err: any) {
                           toast.error(err.message || 'Could not reset password');
@@ -437,7 +481,7 @@ export default function DashboardTeam() {
                           variant="ghost"
                           size="icon"
                           aria-label="Reset password"
-                          title="Reset password to Password123 (TimeTrack standard)"
+                          title="Issue a new one-time password"
                         >
                           <KeyRound className="h-4 w-4 text-primary" />
                         </Button>
@@ -464,6 +508,7 @@ export default function DashboardTeam() {
           ))}
         </div>
       </div>
+      <OneTimePasswordDialog credential={credential} onClose={() => setCredential(null)} />
     </div>
   );
 }

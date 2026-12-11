@@ -22,6 +22,8 @@
 
 All seeded accounts use password: **`Password123`**
 
+> **Local seed only.** These shared passwords exist only in databases created by `npm run seed`. Users can never *keep* them (they're forced to change on login), production operator accounts are provisioned from `OPERATOR_INITIAL_PASSWORD`, and staff/onboarded admins always receive a unique one-time password.
+
 | Email | Alias | Role | Password | Business / Persona |
 | --- | --- | --- | --- | --- |
 | `ricardo@smartpatel.tech` | — | `master` | `ChangeMe123!` | Ricardo Smart — Platform Master (Control Center & Simulator) |

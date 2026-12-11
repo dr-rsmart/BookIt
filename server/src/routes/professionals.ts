@@ -14,11 +14,61 @@ import { serializeProfessional } from '../serializers.js';
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
 import { broadcastEvent, disconnectUserClients } from '../sse.js';
 import { canManageProvider, isBusinessStaff } from '../tenantPolicy.js';
-import { DEFAULT_PASSWORD } from '../passwords.js';
+import { generateTemporaryPassword } from '../passwords.js';
+import { resolveStaffLink, EMAIL_BELONGS_TO_ANOTHER_ACCOUNT } from '../staffAccounts.js';
 import { parsePagination, setPageHeaders } from '../pagination.js';
-import { badRequest, notFound, accessDenied, internalError } from '../errorResponse.js';
+import { badRequest, notFound, accessDenied, internalError, sendError } from '../errorResponse.js';
 
 const router = Router();
+
+const MIN_STAFF_PASSWORD_LENGTH = 8;
+
+/** Owner-chosen staff password (validated) or null when none was supplied. */
+function chosenStaffPassword(body: Record<string, unknown>): { value: string | null; error?: string } {
+  if (body.password === undefined || body.password === null || body.password === '') {
+    return { value: null };
+  }
+  const value = String(body.password);
+  if (value.length < MIN_STAFF_PASSWORD_LENGTH) {
+    return { value: null, error: `Staff passwords must be at least ${MIN_STAFF_PASSWORD_LENGTH} characters.` };
+  }
+  return { value };
+}
+
+/** Logs and rejects an attempt to link/manage an account outside this business's staff. */
+function refuseForeignAccount(
+  req: Request,
+  res: Response,
+  providerId: string,
+  email: string,
+  reason: string,
+) {
+  const authUser = req.authUser!;
+  logAudit({
+    entity: 'User',
+    entityId: email,
+    action: 'staff_link_refused',
+    actorId: authUser.id,
+    actorEmail: authUser.email,
+    actorRole: authUser.role,
+    ipAddress: getClientIp(req),
+    providerId,
+    justification: `Refused staff login link for ${email}: ${reason}`,
+  });
+  return sendError(res, 409, reason, { code: EMAIL_BELONGS_TO_ANOTHER_ACCOUNT, field: 'email' });
+}
+
+/** Looks up the account behind an email and applies the staff-link policy for a business. */
+async function resolveLinkForEmail(email: string, providerId: string) {
+  const [existingUser, provider] = await Promise.all([
+    prisma.user.findUnique({
+      where: { email },
+      select: { id: true, role: true, providerId: true },
+    }),
+    prisma.provider.findUnique({ where: { id: providerId }, select: { ownerUserId: true } }),
+  ]);
+  return resolveStaffLink(existingUser, { providerId, ownerUserId: provider?.ownerUserId });
+}
 
 // ── GET /api/professionals ──
 router.get('/', optionalAuth, async (req, res) => {
@@ -107,7 +157,21 @@ router.post('/', requireAuth, async (req, res) => {
     }
 
     const email = body.email ? String(body.email).toLowerCase().trim() : null;
-    const createLogin = Boolean(body.create_login || body.createLogin || body.create_staff_login);
+    const chosen = chosenStaffPassword(body);
+    if (chosen.error) return badRequest(res, chosen.error);
+
+    // WS1: decide the staff-login outcome BEFORE writing anything, so a refused
+    // email never leaves a half-created professional behind.
+    const link = email ? await resolveLinkForEmail(email, providerId) : null;
+    if (email && link?.action === 'refuse') {
+      return refuseForeignAccount(req, res, providerId, email, link.reason);
+    }
+    if (link && link.action !== 'create' && chosen.value !== null) {
+      return badRequest(
+        res,
+        'This email already has a login — its password cannot be set here. Use "Reset password" for staff accounts.',
+      );
+    }
 
     const created = await prisma.professional.create({
       data: {
@@ -127,13 +191,13 @@ router.post('/', requireAuth, async (req, res) => {
     });
 
     let userRole: string | null = null;
-    if (email) {
-      const existingUser = await prisma.user.findUnique({ where: { email } });
+    let temporaryPassword: string | null = null;
+    if (email && link) {
       const role = body.role === 'manager' ? 'manager' : 'employee';
-      const password = body.password ? String(body.password) : DEFAULT_PASSWORD;
-      const passwordHash = await bcrypt.hash(password, 10);
 
-      if (!existingUser) {
+      if (link.action === 'create') {
+        temporaryPassword = chosen.value ? null : generateTemporaryPassword();
+        const passwordHash = await bcrypt.hash(chosen.value ?? temporaryPassword!, 10);
         await prisma.user.create({
           data: {
             email,
@@ -145,18 +209,14 @@ router.post('/', requireAuth, async (req, res) => {
             mustChangePassword: true,
           },
         });
-        userRole = role;
-      } else {
-        await prisma.user.update({
-          where: { id: existingUser.id },
-          data: {
-            provider: { connect: { id: providerId } },
-            role: existingUser.role === 'master' ? 'master' : role,
-            ...(body.password ? { passwordHash } : {}),
-          },
-        });
-        userRole = existingUser.role === 'master' ? 'master' : role;
+      } else if (link.action === 'manage') {
+        // Already this business's staff: only the access role may change here.
+        // Passwords are rotated exclusively via the audited reset-password endpoint.
+        await prisma.user.update({ where: { id: link.userId }, data: { role } });
+        invalidateLiveRoleCache(link.userId);
       }
+      // link-only (owner/admin listing themselves): account is never modified.
+      userRole = link.action === 'link-only' ? link.role : role;
 
       logAudit({
         entity: 'User',
@@ -206,7 +266,10 @@ router.post('/', requireAuth, async (req, res) => {
     });
 
     broadcastEvent('professional:created', { professional: serialized }, { providerId });
-    return res.status(201).json(serialized);
+    // The one-time password is returned ONLY to the provisioning user, never broadcast.
+    return res
+      .status(201)
+      .json(temporaryPassword ? { ...serialized, temporary_password: temporaryPassword } : serialized);
   } catch (err) {
     logger.error({ err }, '[professionals] Create error:');
     return internalError(res, 'creating professional');
@@ -245,24 +308,51 @@ async function handleUpdateProfessional(req: Request, res: Response) {
       data.active = Boolean(body.active);
     }
 
+    const chosen = chosenStaffPassword(body);
+    if (chosen.error) return badRequest(res, chosen.error);
+
+    // Staff-login sync only runs when the request touches login fields — a plain
+    // availability toggle ({ active }) must never provision or modify accounts.
+    const nextEmail = (
+      data.email !== undefined ? (data.email as string | null) || '' : existing.email || ''
+    )
+      .toLowerCase()
+      .trim();
+    const touchesLogin =
+      body.email !== undefined || body.role !== undefined || chosen.value !== null;
+
+    // WS1: resolve (and possibly refuse) BEFORE persisting the professional update.
+    let link: ReturnType<typeof resolveStaffLink> | null = null;
+    if (nextEmail && touchesLogin) {
+      link = await resolveLinkForEmail(nextEmail, existing.providerId);
+      if (link.action === 'refuse') {
+        return refuseForeignAccount(req, res, existing.providerId, nextEmail, link.reason);
+      }
+      if (link.action !== 'create' && chosen.value !== null) {
+        return badRequest(
+          res,
+          'This email already has a login — its password cannot be set here. Use "Reset password" for staff accounts.',
+        );
+      }
+    }
+
     const updated = await prisma.professional.update({
       where: { id },
       data,
     });
 
-    const targetEmail = (updated.email || existing.email || '').toLowerCase().trim();
     let userRole: string | null = null;
+    let temporaryPassword: string | null = null;
 
-    if (targetEmail) {
-      const existingUser = await prisma.user.findUnique({ where: { email: targetEmail } });
+    if (nextEmail && link) {
       const role = body.role === 'manager' ? 'manager' : 'employee';
-      const password = body.password ? String(body.password) : DEFAULT_PASSWORD;
-      const passwordHash = await bcrypt.hash(password, 10);
 
-      if (!existingUser) {
+      if (link.action === 'create') {
+        temporaryPassword = chosen.value ? null : generateTemporaryPassword();
+        const passwordHash = await bcrypt.hash(chosen.value ?? temporaryPassword!, 10);
         await prisma.user.create({
           data: {
-            email: targetEmail,
+            email: nextEmail,
             fullName: updated.name,
             phone: body.phone ? String(body.phone).trim() : null,
             role,
@@ -271,20 +361,24 @@ async function handleUpdateProfessional(req: Request, res: Response) {
             mustChangePassword: true,
           },
         });
-        userRole = role;
-      } else {
-        const updateUserData: Prisma.UserUpdateInput = {
-          provider: { connect: { id: updated.providerId } },
-          role: existingUser.role === 'master' ? 'master' : role,
-          ...(body.password ? { passwordHash } : {}),
-        };
-        await prisma.user.update({
-          where: { id: existingUser.id },
-          data: updateUserData,
-        });
-        userRole = existingUser.role === 'master' ? 'master' : role;
+      } else if (link.action === 'manage' && body.role !== undefined && link.role !== role) {
+        await prisma.user.update({ where: { id: link.userId }, data: { role } });
+        invalidateLiveRoleCache(link.userId);
       }
+      userRole =
+        link.action === 'create'
+          ? role
+          : link.action === 'manage'
+            ? body.role !== undefined
+              ? role
+              : link.role
+            : link.action === 'link-only'
+              ? link.role
+              : null;
+    }
 
+    if (nextEmail && link && link.action !== 'link-only' && userRole) {
+      const targetEmail = nextEmail;
       logAudit({
         entity: 'User',
         entityId: targetEmail,
@@ -343,7 +437,8 @@ async function handleUpdateProfessional(req: Request, res: Response) {
       { professional: afterObj },
       { providerId: updated.providerId },
     );
-    return res.json(afterObj);
+    // The one-time password is returned ONLY to the requesting user, never broadcast.
+    return res.json(temporaryPassword ? { ...afterObj, temporary_password: temporaryPassword } : afterObj);
   } catch (err) {
     logger.error({ err }, '[professionals] Update error:');
     return internalError(res, 'updating professional');
@@ -392,7 +487,9 @@ router.delete('/:id', requireAuth, async (req, res) => {
 });
 
 // ── POST /api/professionals/:id/reset-password ──
-// Resets the practitioner's login password to "Password123" and flags mustChangePassword: true (matches TimeTrack)
+// Issues a NEW random one-time password for one of THIS business's own staff
+// logins (employee/manager), revokes their sessions and forces a change on next
+// login. Never touches customers, other tenants, admins/owners or operators.
 router.post('/:id/reset-password', requireAuth, async (req, res) => {
   try {
     const authUser = req.authUser!;
@@ -408,22 +505,29 @@ router.post('/:id/reset-password', requireAuth, async (req, res) => {
       return badRequest(res, 'This professional has no email address. Please add an email address first.');
     }
 
-    const defaultHash = await bcrypt.hash(DEFAULT_PASSWORD, 10);
     const email = professional.email.toLowerCase().trim();
+    const link = await resolveLinkForEmail(email, professional.providerId);
+    if (link.action === 'refuse') {
+      return refuseForeignAccount(req, res, professional.providerId, email, link.reason);
+    }
+    if (link.action === 'link-only') {
+      return accessDenied(
+        res,
+        "Administrator and owner passwords can't be reset from Team. They can use Forgot password on the sign-in page.",
+      );
+    }
+    if (link.action === 'create') {
+      return badRequest(
+        res,
+        'This professional has no staff login yet. Edit them and save to create one.',
+      );
+    }
 
-    const user = await prisma.user.upsert({
-      where: { email },
-      create: {
-        email,
-        fullName: professional.name,
-        role: 'employee',
-        provider: { connect: { id: professional.providerId } },
-        passwordHash: defaultHash,
-        mustChangePassword: true,
-      },
-      update: {
-        provider: { connect: { id: professional.providerId } },
-        passwordHash: defaultHash,
+    const temporaryPassword = generateTemporaryPassword();
+    const user = await prisma.user.update({
+      where: { id: link.userId },
+      data: {
+        passwordHash: await bcrypt.hash(temporaryPassword, 10),
         mustChangePassword: true,
         pwdEpoch: { increment: 1 },
       },
@@ -439,14 +543,15 @@ router.post('/:id/reset-password', requireAuth, async (req, res) => {
       actorId: authUser.id,
       actorEmail: authUser.email,
       actorRole: authUser.role,
-      justification: `Reset password for ${professional.name} to default Password123`,
+      justification: `Issued a new one-time password for ${professional.name}`,
       ipAddress: getClientIp(req),
       providerId: professional.providerId,
     });
 
     return res.json({
       success: true,
-      message: `Password for ${professional.name} has been reset to Password123.`,
+      message: `A new one-time password was issued for ${professional.name}. Share it securely — it is shown only once.`,
+      temporary_password: temporaryPassword,
     });
   } catch (err) {
     logger.error({ err }, '[professionals] Reset password error:');

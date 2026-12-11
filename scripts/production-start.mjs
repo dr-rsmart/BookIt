@@ -82,6 +82,11 @@ try {
 
 // Idempotent operator provisioning — guarantees the platform team accounts
 // exist in every environment without a full reseed (Raees / Hassen onboarding).
+// Create-only: existing operator accounts are never modified.
+// WS3: the initial password comes from OPERATOR_INITIAL_PASSWORD (never a
+// hard-coded, publicly documented value). Without it, missing operators are
+// skipped rather than created with a guessable password.
+const KNOWN_SHARED_PASSWORDS = ['Password123', 'ChangeMe123!'];
 try {
   log('Ensuring platform operator accounts exist...');
   const require = createRequire(path.join(SERVER_DIR, 'package.json'));
@@ -93,14 +98,34 @@ try {
     { email: 'raees@smartpatel.tech', fullName: 'Raees Patel', phone: '+27 82 555 0102' },
     { email: 'hassen@smartpatel.tech', fullName: 'Hassen', phone: '+27 82 555 0103' },
   ];
-  const operatorHash = await bcrypt.hash('ChangeMe123!', 10);
-  for (const op of operators) {
-    const existing = await prisma.user.findUnique({ where: { email: op.email } });
-    if (!existing) {
+  const existingEmails = new Set(
+    (
+      await prisma.user.findMany({
+        where: { email: { in: operators.map((o) => o.email) } },
+        select: { email: true },
+      })
+    ).map((u) => u.email),
+  );
+  const missing = operators.filter((o) => !existingEmails.has(o.email));
+
+  const initialPassword = (process.env.OPERATOR_INITIAL_PASSWORD || '').trim();
+  const passwordUsable =
+    initialPassword.length >= 12 && !KNOWN_SHARED_PASSWORDS.includes(initialPassword);
+
+  if (missing.length === 0) {
+    log('All platform operator accounts present.');
+  } else if (!passwordUsable) {
+    log(
+      `⚠️ ${missing.length} operator account(s) missing (${missing.map((o) => o.email).join(', ')}) — ` +
+        'set OPERATOR_INITIAL_PASSWORD (12+ chars, not a known default) to provision them. Skipped.',
+    );
+  } else {
+    const operatorHash = await bcrypt.hash(initialPassword, 10);
+    for (const op of missing) {
       await prisma.user.create({
         data: { ...op, role: 'master', passwordHash: operatorHash, mustChangePassword: true },
       });
-      log(`Provisioned platform operator ${op.email}`);
+      log(`Provisioned platform operator ${op.email} (must change password on first login)`);
     }
   }
   await prisma.$disconnect();

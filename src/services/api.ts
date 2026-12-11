@@ -314,6 +314,9 @@ export const servicesApi = {
 };
 
 // ── Professionals API ──
+/** Present only when the server just generated a one-time staff password (shown once). */
+export type ProfessionalSaveResult = ProfessionalRecord & { temporary_password?: string };
+
 export const professionalsApi = {
   list: (params: { provider_id: string; active?: boolean; limit?: number }) => {
     const qs = new URLSearchParams({ provider_id: params.provider_id });
@@ -322,12 +325,12 @@ export const professionalsApi = {
     return request<{ items: ProfessionalRecord[] }>(`/professionals?${qs.toString()}`);
   },
   create: (data: Partial<ProfessionalRecord> & { provider_id: string; name: string }) =>
-    request<ProfessionalRecord>('/professionals', {
+    request<ProfessionalSaveResult>('/professionals', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
   update: (id: string, data: Partial<ProfessionalRecord>) =>
-    request<ProfessionalRecord>(`/professionals/${encodeURIComponent(id)}`, {
+    request<ProfessionalSaveResult>(`/professionals/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(data),
     }),
@@ -336,7 +339,7 @@ export const professionalsApi = {
       method: 'DELETE',
     }),
   resetPassword: (id: string) =>
-    request<{ success: boolean; message: string }>(
+    request<{ success: boolean; message: string; temporary_password: string }>(
       `/professionals/${encodeURIComponent(id)}/reset-password`,
       { method: 'POST' },
     ),

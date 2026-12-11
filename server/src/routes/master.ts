@@ -20,7 +20,7 @@ import { isMasterAuthorized } from '../masterAuth.js';
 import { logAudit, getClientIp, computeChanges } from '../audit.js';
 import { disconnectTenantClients, disconnectUserClients } from '../sse.js';
 import { validate, blockUserSchema } from '../validation.js';
-import { DEFAULT_PASSWORD } from '../passwords.js';
+import { generateTemporaryPassword } from '../passwords.js';
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from '../authSession.js';
 import { businessNow } from '../timezone.js';
 import { releaseBookingHold } from '../availability.js';
@@ -193,7 +193,9 @@ router.post('/providers', async (req, res) => {
       return duplicateRecord(res, 'Administrator', 'email');
     }
 
-    const passwordHash = await bcrypt.hash(DEFAULT_PASSWORD, 10);
+    // WS3: unique one-time password per onboarded admin (shown once in the Master Console).
+    const temporaryPassword = generateTemporaryPassword();
+    const passwordHash = await bcrypt.hash(temporaryPassword, 10);
     const fullName = `${adminFirstName} ${adminSurname}`.trim();
     const resolvedCategory = String(category || 'Hair, Beauty & Wellness').trim();
     const resolvedTemplateId = inferTemplateId(
@@ -258,7 +260,7 @@ router.post('/providers', async (req, res) => {
       success: true,
       providerId: result.provider.id,
       message: 'Business tenant onboarded successfully.',
-      temporaryPassword: DEFAULT_PASSWORD,
+      temporaryPassword,
     });
   } catch (err) {
     logger.error({ err }, '[master] Onboard provider error:');
