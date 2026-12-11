@@ -10,6 +10,8 @@ server/.env.*
 !server/.env.example
 *.dump
 *.sql
+# Versioned Prisma migrations MUST be committed (they are the production schema history)
+!server/prisma/migrations/**/migration.sql
 backups/
 test-results/
 playwright-report/

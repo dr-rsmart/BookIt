@@ -3,9 +3,12 @@
  * Production-Safe Startup Script for BookIt!
  * ------------------------------------------
  * 1. Verifies required environment variables via env_check.mjs
- * 2. Syncs database schema safely (never uses --accept-data-loss)
- * 3. Seeds initial platform master & demo tenants if database is empty
- * 4. Starts compiled Express 5 server (server/dist/index.js) with signal forwarding
+ * 2. Applies versioned Prisma migrations via server/migrate.mjs
+ *    (baseline-on-legacy + `migrate deploy`; never `db push`, never accept-data-loss)
+ * 3. Seeds demo data ONLY when the database is completely empty
+ *    (seed.ts additionally refuses to wipe a populated production database)
+ * 4. Ensures platform operator accounts exist (idempotent, create-only)
+ * 5. Starts compiled Express 5 server (server/dist/index.js) with signal forwarding
  */
 
 import { execSync, spawn } from 'child_process';
@@ -30,26 +33,51 @@ try {
 }
 
 try {
-  log('Syncing Prisma schema (non-destructive first, fallback to accept-data-loss)...');
-  try {
-    execSync('npx prisma db push --schema=prisma/schema.prisma --skip-generate', {
+  log('Applying versioned database migrations (non-destructive)...');
+  execSync('node migrate.mjs', {
+    cwd: SERVER_DIR,
+    stdio: 'inherit',
+    timeout: 300_000,
+    env: { ...process.env },
+  });
+} catch (err) {
+  // Fail closed: a failed migration must NOT fall back to a lossy sync. Exiting
+  // fails this release's health check, so the previous release keeps serving.
+  log(`❌ Database migration failed — refusing to start: ${err.message}`);
+  process.exit(1);
+}
+
+// First-boot bootstrap: seed demo data ONLY into a completely empty database.
+// Checked BEFORE operator provisioning so the operators don't mask emptiness.
+// The seed wipes all tables, so it is never triggered by heuristics such as
+// provider counts or legacy email domains on a populated database.
+try {
+  const require = createRequire(path.join(SERVER_DIR, 'package.json'));
+  const { PrismaClient } = require('@prisma/client');
+  const prisma = new PrismaClient();
+  const [userCount, providerCount, bookingCount] = await Promise.all([
+    prisma.user.count(),
+    prisma.provider.count(),
+    prisma.booking.count(),
+  ]);
+  await prisma.$disconnect();
+
+  if (userCount === 0 && providerCount === 0 && bookingCount === 0) {
+    log('Empty database detected — seeding initial BookIt! accounts...');
+    execSync('node dist/seed.js', {
       cwd: SERVER_DIR,
       stdio: 'inherit',
       timeout: 120_000,
       env: { ...process.env },
     });
-  } catch (_safeErr) {
-    log('Safe sync prompted for schema differences (e.g. dropped legacy columns) — retrying with --accept-data-loss...');
-    execSync('npx prisma db push --schema=prisma/schema.prisma --skip-generate --accept-data-loss', {
-      cwd: SERVER_DIR,
-      stdio: 'inherit',
-      timeout: 120_000,
-      env: { ...process.env },
-    });
+    log('Database seed completed.');
+  } else {
+    log(
+      `Database already populated (${userCount} users, ${providerCount} providers, ${bookingCount} bookings) — seed skipped.`,
+    );
   }
 } catch (err) {
-  log(`❌ Database schema sync failed: ${err.message}`);
-  process.exit(1);
+  log(`⚠️ Seed check warning: ${err.message}`);
 }
 
 // Idempotent operator provisioning — guarantees the platform team accounts
@@ -78,43 +106,6 @@ try {
   await prisma.$disconnect();
 } catch (err) {
   log(`⚠️ Operator ensure warning: ${err.message}`);
-}
-
-try {
-  const require = createRequire(path.join(SERVER_DIR, 'package.json'));
-  const { PrismaClient } = require('@prisma/client');
-  const prisma = new PrismaClient();
-  const userCount = await prisma.user.count();
-  const providerCount = await prisma.provider.count();
-  const legacyBookingtrackCount = await prisma.user.count({
-    where: { email: { contains: 'bookingtrack.com' } },
-  });
-  const legacyHerBeautyCount = await prisma.user.count({
-    where: { email: { contains: 'herbeauty.co.za' } },
-  });
-  await prisma.$disconnect();
-
-  const foreignCount = legacyBookingtrackCount + legacyHerBeautyCount;
-  if (userCount === 0 || foreignCount > 0 || providerCount < 15) {
-    log(
-      userCount === 0
-        ? 'Empty database detected — seeding initial BookIt! accounts...'
-        : providerCount < 15
-          ? `Upgrading database to 13 category templates (${providerCount}/15 providers found) — seeding BookIt! accounts...`
-          : `Migrating legacy/foreign test accounts (${foreignCount} found) — seeding fresh BookIt! accounts...`,
-    );
-    execSync('node dist/seed.js', {
-      cwd: SERVER_DIR,
-      stdio: 'inherit',
-      timeout: 120_000,
-      env: { ...process.env },
-    });
-    log('Database seed completed.');
-  } else {
-    log(`Database already populated (${userCount} user accounts, ${providerCount} providers) — skipping initial seed.`);
-  }
-} catch (err) {
-  log(`⚠️ Seed check warning: ${err.message}`);
 }
 
 log('Starting BookIt! API & Static Server...');

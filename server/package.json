@@ -16,7 +16,10 @@
     "build": "prisma generate --schema=prisma/schema.prisma && tsc",
     "start": "node dist/index.js",
     "db:push": "prisma db push --schema=prisma/schema.prisma",
-    "db:setup": "prisma db push --schema=prisma/schema.prisma && tsx src/seed.ts",
+    "db:migrate": "node migrate.mjs",
+    "db:migrate:new": "prisma migrate dev --create-only --schema=prisma/schema.prisma",
+    "db:migrate:status": "prisma migrate status --schema=prisma/schema.prisma",
+    "db:setup": "node migrate.mjs && tsx src/seed.ts",
     "prisma:generate": "prisma generate --schema=prisma/schema.prisma",
     "seed": "tsx src/seed.ts",
     "test": "vitest run"

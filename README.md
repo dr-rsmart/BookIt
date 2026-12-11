@@ -49,18 +49,20 @@ All seeded accounts use password: **`Password123`**
 
 ## 13 Industry Category Templates
 
-Every business in BookIt! maps to one of **13 industry category templates** (`src/lib/categoryTemplates.ts`), adapting domain terminology (`Team · Offering · Resource · Customer · Booking`), 4-step customer booking intake & ZAR add-ons (`src/components/booking/CategoryBookingIntake.tsx`), and the provider operational workspace board (`src/components/dashboard/CategoryWorkspaceBoard.tsx`):
+Every business in BookIt! maps to one of **13 industry category templates** (`src/lib/categoryTemplates.ts`), adapting domain terminology (`Team · Offering · Place · Customer · Booking`), customer booking intake & owner-defined ZAR extras (`src/components/booking/CategoryBookingIntake.tsx`), and the provider operational workspace board (`src/components/dashboard/CategoryWorkspaceBoard.tsx`). Restaurants and sports venues use a 3-step booking flow; other categories use 4 steps.
 
-1. **Hair, Beauty & Wellness** (`Salon`, `Spa & Wellness`) — *Stylists · Treatment · Salon chair · Client · Appointment*
-2. **Healthcare** (`Doctor`, `Dentist`) — *Practitioners · Consultation · Consulting room · Patient · Appointment*
+The words below are **suggestions only**. Each business can rename them (Business profile → *Your wording*), and place words such as *Salon chair*, *Consulting room* or *Workshop bay* are hidden until the business switches places on and adds its own. Templates never create chairs, rooms, courts or extras for a business.
+
+1. **Hair, Beauty & Wellness** (`Salon`, `Spa & Wellness`) — *Stylists · Treatment · (Salon chair) · Client · Appointment*
+2. **Healthcare** (`Doctor`, `Dentist`) — *Practitioners · Consultation · (Consulting room) · Patient · Appointment*
 3. **Fitness & Classes** (`Fitness`) — *Instructors · Class / session · Studio · Member · Spot*
-4. **Sport Facilities** — *Coaches / staff · Court / lane · Court · Player · Slot*
+4. **Sport Facilities** — *Courts & facilities · Court hire · Court · Player · Slot* (coaching belongs under Fitness & Classes)
 5. **Tuition** — *Tutors · Lesson · Room / online · Student · Lesson*
-6. **Restaurants & Cafes** — *Hosts / sections · Sitting · Table · Guest · Reservation*
+6. **Restaurants & Cafes** — *Sections · Reservation · (Table) · Guest · Reservation* (seats are pooled restaurant-wide per time)
 7. **Catering & Events** — *Coordinators · Package · Event date · Client · Event booking*
 8. **Venues & Spaces** — *Coordinators · Space / package · Hall / room · Hirer · Hire booking*
 9. **Home & Trade Services** — *Technicians · Call-out / job · Service area · Customer · Call-out*
-10. **Automotive** (`Mechanic`) — *Technicians · Service / repair · Workshop bay · Vehicle owner · Workshop booking*
+10. **Automotive** (`Mechanic`) — *Technicians · Service / repair · (Workshop bay) · Vehicle owner · Workshop booking* (drop-offs by day with a daily vehicle limit)
 11. **Pet Services** — *Groomers / carers · Groom / stay · Kennel / table · Pet owner · Booking*
 12. **Photography & Creative Services** — *Photographers · Shoot package · Studio / location · Client · Shoot*
 13. **Professional Consultations** (`Other`) — *Advisors · Consultation · Meeting room / call · Client · Consultation*
@@ -85,7 +87,7 @@ Outbound email uses a two-channel ladder: **Resend** (when `RESEND_API_KEY` is s
 ## Quick Start
 
 ```bash
-# 1. Install dependencies, push Prisma schema, and seed demo data
+# 1. Install dependencies, apply Prisma migrations, and seed demo data
 npm run setup
 
 # 2. Run API (:4000) and Web (:5173) concurrently
@@ -97,8 +99,26 @@ npm run dev
 | Command | Description |
 | --- | --- |
 | `npm run dev` | Run Express 5 API + Vite web concurrently |
-| `npm run setup` | Install root & server deps, push Prisma schema, seed database |
-| `npm run seed` | Re-seed South African businesses, slots, bookings & users |
+| `npm run setup` | Install root & server deps, apply Prisma migrations, seed database |
+| `npm run seed` | Re-seed South African businesses, slots, bookings & users (⚠ wipes data; refused on a populated production DB) |
 | `npm run build` | Build frontend (`dist/`) and backend (`server/dist/`) |
 | `npm run typecheck` | Typecheck frontend and backend |
 | `npm test` | Run Vitest unit & API integration suite |
+
+### Database Migrations & Data Safety
+
+Schema changes ship as **versioned Prisma migrations** in `server/prisma/migrations/` — production never uses `db push` or `--accept-data-loss`.
+
+1. Edit `server/prisma/schema.prisma`.
+2. `npm --prefix server run db:migrate:new -- --name <change>` — generates the SQL without applying it. **Review it**; prefer additive changes (new nullable/defaulted columns, `IF NOT EXISTS`). Destructive changes (drops, renames, type narrowing) need an expand → migrate data → contract sequence across releases.
+3. `npm --prefix server run db:migrate` — applies it locally (same runner production uses).
+4. Commit the migration folder together with the schema change.
+
+On every boot, `scripts/production-start.mjs` runs `server/migrate.mjs`, which:
+- baselines a legacy `db push` database once (records `20261208000000_baseline` as applied; no SQL executed),
+- runs `prisma migrate deploy`, then logs any schema drift (read-only),
+- **fails closed** — a migration error stops the boot, so the previous Railway release keeps serving.
+
+The demo seed runs automatically **only on a completely empty database**. `seed.ts` refuses to wipe a populated production database (`NODE_ENV=production` or Railway `production` environment) unless `ALLOW_DESTRUCTIVE_SEED=true` is set for a single deliberate run.
+
+**Rollback:** redeploy the previous Railway release. Migrations are additive, so older code keeps working against the newer schema. Take a database backup (Railway Postgres → Backups / `pg_dump`) before any release containing a non-additive migration.

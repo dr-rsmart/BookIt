@@ -18,6 +18,7 @@ import prisma from './prisma.js';
 import { logger } from './logger.js';
 import { DEFAULT_WORKING_HOURS, inferTemplateId } from './serializers.js';
 import { businessNow } from './timezone.js';
+import { evaluateSeedSafety } from './seedGuard.js';
 
 const PASSWORD_HASH = bcrypt.hashSync('Password123', 10);
 const MASTER_OPERATOR_PASSWORD_HASH = bcrypt.hashSync('ChangeMe123!', 10);
@@ -30,6 +31,19 @@ function addDays(baseDateStr: string, offset: number): string {
 
 async function main() {
   logger.info('[seed] Starting BookIt! database seed...');
+
+  // Safety gate: the wipe below is irreversible. Never run it against a
+  // populated production database without an explicit operator override.
+  const [users, providers, bookings] = await Promise.all([
+    prisma.user.count(),
+    prisma.provider.count(),
+    prisma.booking.count(),
+  ]);
+  const verdict = evaluateSeedSafety(process.env, { users, providers, bookings });
+  if (!verdict.allowed) {
+    throw new Error(verdict.reason);
+  }
+  logger.warn(`[seed] ${verdict.reason}`);
 
   // Clean existing records in dependency order
   await prisma.auditLog.deleteMany();
@@ -258,11 +272,13 @@ async function main() {
       });
     }
 
-    // Create 14 days of open time slots for each professional
+    // Create 10 days of open time slots for each professional. Mornings run 09:00–12:00
+    // without a gap so services up to 3 hours can be booked end-to-end.
     const slotTimes = [
       ['09:00', '09:30'],
       ['09:30', '10:00'],
       ['10:00', '10:30'],
+      ['10:30', '11:00'],
       ['11:00', '11:30'],
       ['11:30', '12:00'],
       ['14:00', '14:30'],
@@ -277,12 +293,17 @@ async function main() {
       date: string;
       startTime: string;
       endTime: string;
+      capacity: number;
       status: 'open';
     }> = [];
 
+    // Restaurants: one restaurant-wide seat pool per time (40 seats), not one per section.
+    const isRestaurant = inferTemplateId(cfg.category, cfg.templateId) === 'Restaurants & Cafes';
+    const slotPros = isRestaurant ? createdPros.slice(0, 1) : createdPros;
+
     for (let dayOffset = 0; dayOffset < 10; dayOffset++) {
       const dateStr = addDays(today, dayOffset);
-      for (const pro of createdPros) {
+      for (const pro of slotPros) {
         for (const [startTime, endTime] of slotTimes) {
           slotsToInsert.push({
             providerId: provider.id,
@@ -291,6 +312,7 @@ async function main() {
             date: dateStr,
             startTime,
             endTime,
+            capacity: isRestaurant ? 40 : 1,
             status: 'open',
           });
         }
@@ -644,7 +666,7 @@ async function main() {
     templateId: 'Sport Facilities',
     tagline: 'Panoramic padel courts, floodlit tennis & 5-a-side turf in Claremont, Cape Town.',
     about:
-      'Reserve panoramic glass padel courts, championship hard tennis courts, or coaching sessions with instant floodlight and equipment hire options.',
+      'Reserve panoramic glass padel courts or championship hard tennis courts, with floodlight and equipment hire options.',
     phone: '+27 21 671 4420',
     email: 'courts@southsidesports.co.za',
     website: 'https://book-it.tech',
@@ -674,9 +696,9 @@ async function main() {
     ],
     professionals: [
       {
-        name: 'Court 1 — Panoramic Padel & Coach Marco',
+        name: 'Court 1 — Panoramic Padel',
         title: 'Show Court 1 (LED Floodlit)',
-        bio: 'WPT-grade turf with optional pro coaching or casual match play.',
+        bio: 'WPT-grade turf for casual or competitive match play.',
         photoUrl:
           'https://images.unsplash.com/photo-1554068865-24cecd4e34b8?auto=format&fit=crop&w=400&q=80',
       },
@@ -1129,7 +1151,6 @@ async function main() {
       metadata: {
         template_id: 'Healthcare',
         stage: 'In waiting room',
-        resource_label: 'Consulting Room 1',
         patient_type: 'Returning patient',
         payment_method: 'Medical aid claim',
         medical_aid_scheme: 'Discovery Health',
@@ -1175,7 +1196,6 @@ async function main() {
       metadata: {
         template_id: 'Healthcare',
         stage: 'Scheduled',
-        resource_label: 'Consulting Room 2',
         patient_type: 'New patient',
         payment_method: 'Private / card',
       } as Prisma.InputJsonValue,
@@ -1240,7 +1260,6 @@ async function main() {
       metadata: {
         template_id: 'Hair, Beauty & Wellness',
         stage: 'Booked',
-        resource_label: 'Chair 1',
         addons: [{ id: 'scalp_ritual', label: 'Express steam & scalp massage ritual', price: 180 }],
         addons_total: 180,
       } as Prisma.InputJsonValue,
@@ -1274,11 +1293,12 @@ async function main() {
       metadata: {
         template_id: 'Automotive',
         stage: 'Ready for collection',
-        resource_label: 'Bay 1 — Service Hoist',
         vehicle_reg: 'CAA 482-910',
+        vehicle_vin: 'WVWZZZCDZPW012345',
         vehicle_make_model: 'VW Golf 8 GTI',
         vehicle_year: '2023',
         odometer_km: '45 200 km',
+        visit_reason: 'Minor service',
         transport_option: 'Drop & collect',
       } as Prisma.InputJsonValue,
       status: 'completed',
@@ -1314,11 +1334,12 @@ async function main() {
       metadata: {
         template_id: 'Automotive',
         stage: 'On hoist / In bay',
-        resource_label: 'Bay 3 — Diagnostics & OBD',
         vehicle_reg: 'CA 719-044',
+        vehicle_vin: 'WBA8E9C50NK123456',
         vehicle_make_model: 'BMW 320d M-Sport',
         vehicle_year: '2022',
         odometer_km: '62 800 km',
+        visit_reason: 'ABS sensor light diagnostics',
         transport_option: 'Wait at workshop',
       } as Prisma.InputJsonValue,
       status: 'confirmed',
@@ -1361,7 +1382,6 @@ async function main() {
       metadata: {
         template_id: 'Sport Facilities',
         stage: 'Court reserved',
-        resource_label: 'Court 1 — Panoramic Padel',
         sport_type: 'Padel',
         match_type: 'Casual booking',
         addons: [
@@ -1404,13 +1424,12 @@ async function main() {
       customerPhone: lerato.phone || '+27 83 555 0198',
       date: today,
       startTime: '14:00',
-      endTime: '16:00',
+      endTime: '14:30',
       price: new Prisma.Decimal(3580),
       notes: 'Window table in courtyard please.',
       metadata: {
         template_id: 'Restaurants & Cafes',
         stage: 'Reserved',
-        resource_label: 'Covered Courtyard',
         party_size: 4,
         sitting: 'Lunch',
         seating_area: 'Covered Courtyard',
@@ -1419,12 +1438,37 @@ async function main() {
       status: 'confirmed',
     },
   });
+  // A table of four takes 4 seats from the restaurant-wide pool (time stays open).
   if (bistroTodaySlot) {
     await prisma.slot.update({
       where: { id: bistroTodaySlot.id },
-      data: { status: 'booked', bookingId: b7.id },
+      data: { seatsBooked: 4 },
+    });
+    await prisma.booking.update({
+      where: { id: b7.id },
+      data: {
+        slotId: bistroTodaySlot.id,
+        metadata: {
+          template_id: 'Restaurants & Cafes',
+          stage: 'Reserved',
+          party_size: 4,
+          sitting: 'Lunch',
+          seating_area: 'Covered Courtyard',
+          occasion_tags: ['Anniversary', 'Halaal-friendly'],
+          capacity_slot_ids: [bistroTodaySlot.id],
+          capacity_claims: [{ id: bistroTodaySlot.id, seats: 4 }],
+        } as Prisma.InputJsonValue,
+      },
     });
   }
+  await prisma.provider.update({
+    where: { id: bistro.provider.id },
+    data: {
+      reservationDurationMinutes: 30,
+      seatingAreas: ['Covered Courtyard', 'Main Hearth Dining Room', "Chef's Counter"] as Prisma.InputJsonValue,
+      menuPdfUrl: 'https://book-it.tech/menus/olive-and-ember.pdf',
+    },
+  });
 
   // ── Seed Initial Audit Log Entries ──
   await prisma.auditLog.createMany({
